@@ -1,3 +1,3 @@
-module claude-usage
+module github.com/sresarehumantoo/claude-usage
 
-go 1.24
+go 1.21

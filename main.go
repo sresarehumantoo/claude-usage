@@ -1,204 +1,127 @@
+// Command claude-usage shows Claude subscription usage: the 5-hour session
+// limit and the weekly limits, in a terminal or a tmux status line.
 package main
 
 import (
-	"encoding/json"
+	"context"
 	"flag"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
-	"strings"
 	"time"
+
+	"github.com/sresarehumantoo/claude-usage/internal/render"
+	"github.com/sresarehumantoo/claude-usage/internal/usage"
 )
 
-type thresholds struct{ warn, crit float64 }
-
-func (t thresholds) level(p float64) int {
-	switch {
-	case p >= t.crit:
-		return 2
-	case p >= t.warn:
-		return 1
-	}
-	return 0
-}
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
 
 func main() {
-	asJSON := flag.Bool("json", false, "print the raw API response")
-	tmux := flag.Bool("tmux", false, "print a compact line with tmux styles for status-right")
-	maxAge := flag.Duration("max-age", -1, "reuse a cached response younger than this (default 0, or 60s with --tmux)")
-	warnAt := flag.Float64("warn", 50, "percent at which a limit shows as warning")
-	critAt := flag.Float64("crit", 80, "percent at which a limit shows as critical")
-	okColor := flag.String("ok-color", "green", "tmux color below --warn")
-	warnColor := flag.String("warn-color", "yellow", "tmux color from --warn")
-	critColor := flag.String("crit-color", "red", "tmux color from --crit")
-	dimColor := flag.String("dim-color", "colour244", "tmux color for labels and reset times")
-	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: claude-usage [flags]\n\nShow Claude subscription usage: the 5h session and weekly limits.\n\n")
-		flag.PrintDefaults()
-	}
-	flag.Parse()
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
 
+func run(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("claude-usage", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	asJSON := fs.Bool("json", false, "print the raw API response")
+	tmux := fs.Bool("tmux", false, "print a compact line with tmux styles for status-right")
+	maxAge := fs.Duration("max-age", -1, "reuse a cached response younger than this (default 0, or 60s with --tmux)")
+	warnAt := fs.Float64("warn", 50, "percent at which a limit shows as warning")
+	critAt := fs.Float64("crit", 80, "percent at which a limit shows as critical")
+	okColor := fs.String("ok-color", "green", "tmux color below --warn")
+	warnColor := fs.String("warn-color", "yellow", "tmux color from --warn")
+	critColor := fs.String("crit-color", "red", "tmux color from --crit")
+	dimColor := fs.String("dim-color", "colour244", "tmux color for labels and reset times")
+	showVersion := fs.Bool("version", false, "print the version and exit")
+	fs.Usage = func() {
+		fmt.Fprintf(stderr, "Usage: claude-usage [flags]\n\nShow Claude subscription usage: the 5h session and weekly limits.\n\n")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if *showVersion {
+		fmt.Fprintln(stdout, "claude-usage", version)
+		return 0
+	}
 	if *maxAge < 0 {
 		*maxAge = 0
 		if *tmux {
 			*maxAge = 60 * time.Second
 		}
 	}
-	th := thresholds{*warnAt, *critAt}
 
-	body, fetchedAt, stale, err := getUsage(*maxAge)
-	if err != nil && body == nil {
+	f := newFetcher()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	snap, err := f.Get(ctx, *maxAge)
+	if snap.Body == nil {
+		// An empty segment keeps the status line clean for API-key logins;
+		// running claude-usage in a terminal shows why.
 		if *tmux {
-			fmt.Printf("#[fg=%s]claude usage n/a", *dimColor)
-			return
+			return 0
 		}
-		fmt.Fprintln(os.Stderr, "claude-usage:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "claude-usage:", err)
+		return 1
 	}
 
 	if *asJSON {
-		os.Stdout.Write(body)
-		if !strings.HasSuffix(string(body), "\n") {
-			fmt.Println()
+		stdout.Write(snap.Body)
+		if snap.Body[len(snap.Body)-1] != '\n' {
+			fmt.Fprintln(stdout)
 		}
-		return
+		return 0
 	}
 
-	var u usage
-	if err := json.Unmarshal(body, &u); err != nil {
-		fmt.Fprintln(os.Stderr, "claude-usage: parsing response:", err)
-		os.Exit(1)
+	u, perr := usage.Parse(snap.Body)
+	if perr != nil {
+		fmt.Fprintln(stderr, "claude-usage: parsing response:", perr)
+		return 1
 	}
+	th := render.Thresholds{Warn: *warnAt, Crit: *critAt}
+	now := time.Now()
 
 	if *tmux {
-		fmt.Print(tmuxLine(&u, th, [3]string{*okColor, *warnColor, *critColor}, *dimColor, stale))
-		return
+		colors := render.TmuxColors{Levels: [3]string{*okColor, *warnColor, *critColor}, Dim: *dimColor}
+		fmt.Fprint(stdout, render.Tmux(u, th, colors, snap.Stale, now))
+		return 0
 	}
-	printTerminal(&u, th, fetchedAt, stale, err)
+	render.Terminal(stdout, u, th, colorEnabled(stdout), now)
+	if snap.Stale {
+		fmt.Fprintf(stderr, "\nShowing cached data from %s: %v\n", snap.FetchedAt.Local().Format("15:04"), err)
+	}
+	return 0
 }
 
-func label(l limit) string {
-	switch l.Kind {
-	case "session":
-		return "Session (5h)"
-	case "weekly_all":
-		return "Weekly"
-	case "weekly_scoped":
-		if n := l.scopeName(); n != "" {
-			return "Weekly " + n
-		}
-		return "Weekly (scoped)"
+func newFetcher() *usage.Fetcher {
+	f := &usage.Fetcher{URL: usage.DefaultURL, Client: http.DefaultClient}
+	if tok := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" {
+		f.CacheFile = usage.CacheFile("token:" + tok)
+		f.Token = func() (string, error) { return tok, nil }
+		return f
 	}
-	return l.Kind
+	dir := usage.ConfigDir()
+	f.CacheFile = usage.CacheFile(dir)
+	f.Token = func() (string, error) {
+		c, err := usage.LoadCredentials(dir, time.Now())
+		return c.AccessToken, err
+	}
+	return f
 }
 
-func shortLabel(l limit) string {
-	switch l.Kind {
-	case "session":
-		return "5h"
-	case "weekly_all":
-		return "wk"
-	case "weekly_scoped":
-		if n := l.scopeName(); n != "" {
-			return "wk " + n
-		}
+func colorEnabled(w io.Writer) bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
 	}
-	return l.Kind
-}
-
-func until(t *time.Time) string {
-	if t == nil {
-		return ""
+	file, ok := w.(*os.File)
+	if !ok {
+		return false
 	}
-	d := time.Until(*t)
-	if d <= 0 {
-		return "now"
-	}
-	d = d.Round(time.Minute)
-	days := int(d.Hours()) / 24
-	hours := int(d.Hours()) % 24
-	mins := int(d.Minutes()) % 60
-	switch {
-	case days > 0:
-		return fmt.Sprintf("%dd%dh", days, hours)
-	case hours > 0:
-		return fmt.Sprintf("%dh%02dm", hours, mins)
-	}
-	return fmt.Sprintf("%dm", mins)
-}
-
-func tmuxLine(u *usage, th thresholds, colors [3]string, dim string, stale bool) string {
-	var parts []string
-	for _, l := range u.normalizedLimits() {
-		if l.Kind != "session" && l.Kind != "weekly_all" {
-			continue
-		}
-		p := l.percent()
-		s := fmt.Sprintf("#[fg=%s]%s #[fg=%s]%.0f%%", dim, shortLabel(l), colors[th.level(p)], p)
-		if l.Kind == "session" && l.ResetsAt != nil {
-			s += fmt.Sprintf(" #[fg=%s]%s", dim, until(l.ResetsAt))
-		}
-		parts = append(parts, s)
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	line := strings.Join(parts, fmt.Sprintf(" #[fg=%s]· ", dim))
-	if stale {
-		line += fmt.Sprintf(" #[fg=%s]?", dim)
-	}
-	return line
-}
-
-func printTerminal(u *usage, th thresholds, fetchedAt time.Time, stale bool, fetchErr error) {
-	color := isTerminal() && os.Getenv("NO_COLOR") == ""
-	paint := func(code, s string) string {
-		if !color {
-			return s
-		}
-		return "\x1b[" + code + "m" + s + "\x1b[0m"
-	}
-	levelCodes := [3]string{"32", "33", "31"}
-
-	limits := u.normalizedLimits()
-	width := 0
-	for _, l := range limits {
-		width = max(width, len(label(l)))
-	}
-
-	const barWidth = 30
-	for _, l := range limits {
-		p := l.percent()
-		filled := int(min(max(p, 0), 100)/100*barWidth + 0.5)
-		bar := paint(levelCodes[th.level(p)], strings.Repeat("█", filled)) + paint("2", strings.Repeat("░", barWidth-filled))
-		line := fmt.Sprintf("%-*s  %s %s", width, label(l), bar, paint(levelCodes[th.level(p)], fmt.Sprintf("%5.1f%%", p)))
-		if l.ResetsAt != nil {
-			local := l.ResetsAt.Local()
-			when := local.Format("15:04")
-			if time.Until(local) > 24*time.Hour {
-				when = local.Format("Mon 2 Jan 15:04")
-			}
-			line += paint("2", fmt.Sprintf("  resets in %s (%s)", until(l.ResetsAt), when))
-		}
-		fmt.Println(line)
-	}
-
-	if u.ExtraUsage != nil {
-		state := "off"
-		if u.ExtraUsage.IsEnabled {
-			state = "on"
-			if u.ExtraUsage.Utilization != nil {
-				state += fmt.Sprintf(", %.0f%% of monthly limit used", *u.ExtraUsage.Utilization)
-			}
-		}
-		fmt.Printf("%-*s  %s\n", width, "Extra usage", state)
-	}
-
-	if stale {
-		fmt.Println(paint("33", fmt.Sprintf("\nShowing cached data from %s: %v", fetchedAt.Local().Format("15:04"), fetchErr)))
-	}
-}
-
-func isTerminal() bool {
-	st, err := os.Stdout.Stat()
+	st, err := file.Stat()
 	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }
