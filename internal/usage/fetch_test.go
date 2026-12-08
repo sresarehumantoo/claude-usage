@@ -89,6 +89,80 @@ func TestGetFallsBackToStaleCache(t *testing.T) {
 	}
 }
 
+func TestGetBacksOffAfterFailure(t *testing.T) {
+	fail := false
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		if fail {
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+			return
+		}
+		w.Write([]byte(okBody))
+	})
+	if _, err := f.Get(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	os.Chtimes(f.CacheFile, old, old)
+	fail = true
+	for i := 0; i < 3; i++ {
+		snap, err := f.Get(context.Background(), time.Minute)
+		if err == nil || !snap.Stale || string(snap.Body) != okBody {
+			t.Fatalf("call %d: got %q stale=%v err=%v, want the stale cache and an error", i, snap.Body, snap.Stale, err)
+		}
+	}
+	if n := calls.Load(); n != 2 {
+		t.Errorf("server called %d times, want 2", n)
+	}
+
+	fail = false
+	if _, err := f.Get(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.failureFile()); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("failure marker left after success: %v", err)
+	}
+}
+
+func TestGetHonorsRetryAfter(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "600")
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	})
+	f.Get(context.Background(), time.Minute)
+	fl, ok := f.readFailure()
+	if !ok || time.Until(fl.Until) < 9*time.Minute {
+		t.Fatalf("failure = %+v, %v; want a wait of about 10m", fl, ok)
+	}
+	f.Get(context.Background(), time.Minute)
+	if n := calls.Load(); n != 1 {
+		t.Errorf("server called %d times, want 1", n)
+	}
+}
+
+func TestGetTokenErrorIsNotThrottled(t *testing.T) {
+	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	f.Token = func() (string, error) { return "", ErrNoLogin }
+	f.Get(context.Background(), time.Minute)
+	if _, ok := f.readFailure(); ok {
+		t.Error("a missing login was recorded as a failed request")
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	for v, want := range map[string]time.Duration{
+		"120":                           2 * time.Minute,
+		"Tue, 08 Dec 2026 12:05:00 GMT": 5 * time.Minute,
+		"Tue, 08 Dec 2026 11:00:00 GMT": 0,
+		"":                              0,
+		"soon":                          0,
+	} {
+		if got := parseRetryAfter(v, now); got != want {
+			t.Errorf("parseRetryAfter(%q) = %v, want %v", v, got, want)
+		}
+	}
+}
+
 func TestGetErrorWithoutCache(t *testing.T) {
 	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "nope", http.StatusUnauthorized)
