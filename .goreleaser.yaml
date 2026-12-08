@@ -1,0 +1,42 @@
+version: 2
+
+project_name: claude-usage
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - binary: claude-usage
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+    flags:
+      - -trimpath
+
+archives:
+  - files:
+      - LICENSE
+      - README.md
+      - claude-usage.tmux
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  sort: asc
+
+release:
+  github:
+    owner: sresarehumantoo
+    name: claude-usage
+  draft: false
+  prerelease: auto
