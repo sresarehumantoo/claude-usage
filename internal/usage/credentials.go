@@ -16,7 +16,6 @@ var (
 	ErrExpired = errors.New("access token expired; start `claude` once to refresh it")
 )
 
-// keychainService is where Claude Code keeps its login on macOS.
 const keychainService = "Claude Code-credentials"
 
 type Credentials struct {
@@ -25,7 +24,6 @@ type Credentials struct {
 	SubscriptionType string `json:"subscriptionType"`
 }
 
-// ConfigDir is Claude Code's config directory: $CLAUDE_CONFIG_DIR or ~/.claude.
 func ConfigDir() string {
 	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
 		return d

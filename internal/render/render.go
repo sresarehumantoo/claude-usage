@@ -1,4 +1,3 @@
-// Package render formats usage for a terminal or a tmux status line.
 package render
 
 import (
@@ -12,7 +11,6 @@ import (
 
 type Thresholds struct{ Warn, Crit float64 }
 
-// Level is 0 below Warn, 1 from Warn, 2 from Crit.
 func (t Thresholds) Level(percent float64) int {
 	switch {
 	case percent >= t.Crit:
@@ -43,7 +41,6 @@ func Label(l usage.Limit) string {
 	return l.Kind
 }
 
-// Remaining formats a duration as 3d4h, 2h05m or 12m.
 func Remaining(d time.Duration) string {
 	if d <= 0 {
 		return "now"
@@ -61,8 +58,6 @@ func Remaining(d time.Duration) string {
 	return fmt.Sprintf("%dm", mins)
 }
 
-// Tmux renders the session and weekly limits with tmux #[fg=] styles, e.g.
-// "5h 27% 4h10m · wk 4%". It returns "" when neither limit is present.
 func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, stale bool, now time.Time) string {
 	var parts []string
 	for _, l := range u.AllLimits() {
@@ -92,7 +87,6 @@ func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, stale bool, now time.Time
 	return line
 }
 
-// Terminal prints every limit as a bar, plus the extra usage state.
 func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, now time.Time) {
 	paint := func(code, s string) string {
 		if !color {

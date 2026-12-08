@@ -7,7 +7,6 @@ import (
 	"time"
 )
 
-// Limit kinds the API reports. Unknown kinds pass through unchanged.
 const (
 	KindSession      = "session"
 	KindWeeklyAll    = "weekly_all"
@@ -59,7 +58,6 @@ func (l Limit) Value() float64 {
 	return l.Percent
 }
 
-// ScopeName is the model a scoped limit applies to, or "".
 func (l Limit) ScopeName() string {
 	if l.Scope != nil && l.Scope.Model != nil {
 		return l.Scope.Model.DisplayName
