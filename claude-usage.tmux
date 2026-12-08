@@ -58,7 +58,7 @@ main() {
 
     before=$(option @claude-usage-insert-before "")
     value=$(tmux show-option -gqv status-right)
-    if [[ -n "$before" && "$value" != *"$PLACEHOLDER"* && "$value" == *"$before"* ]]; then
+    if [[ -n "$before" && "$value" != *"$PLACEHOLDER"* && "$value" != *"$cmd"* && "$value" == *"$before"* ]]; then
         tmux set-option -g status-right "${value/"$before"/"$PLACEHOLDER$before"}"
     fi
 
