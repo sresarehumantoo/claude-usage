@@ -2,7 +2,7 @@
 
 ## Scope
 
-claude-usage reads your Claude Code OAuth access token (from `CLAUDE_CODE_OAUTH_TOKEN` or the `.credentials.json` file in your Claude config directory), sends it to the Anthropic usage API, and caches the response in your user cache directory. A security issue is a flaw that could expose that token or harm the machine it runs on. Examples:
+claude-usage reads your Claude Code OAuth access token (from `CLAUDE_CODE_OAUTH_TOKEN`, the `.credentials.json` file in your Claude config directory, or the macOS Keychain), sends it to the Anthropic usage API, and caches the response in your user cache directory. A security issue is a flaw that could expose that token or harm the machine it runs on. Examples:
 
 - The token leaking into output, logs, the cache file, error messages, or any host other than the Anthropic API.
 - The cache file being created with permissions that let other local users read it, or being written somewhere unintended.
