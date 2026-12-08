@@ -129,11 +129,10 @@ func until(t *time.Time) string {
 func tmuxLine(u *usage, th thresholds, colors [3]string, dim string, stale bool) string {
 	var parts []string
 	for _, l := range u.normalizedLimits() {
-		p := l.percent()
-		// Per-model weekly limits only matter once something counts against them.
-		if l.Kind == "weekly_scoped" && p == 0 {
+		if l.Kind != "session" && l.Kind != "weekly_all" {
 			continue
 		}
+		p := l.percent()
 		s := fmt.Sprintf("#[fg=%s]%s #[fg=%s]%.0f%%", dim, shortLabel(l), colors[th.level(p)], p)
 		if l.Kind == "session" && l.ResetsAt != nil {
 			s += fmt.Sprintf(" #[fg=%s]%s", dim, until(l.ResetsAt))

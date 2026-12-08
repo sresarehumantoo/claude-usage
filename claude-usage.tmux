@@ -38,7 +38,7 @@ binary() {
 }
 
 main() {
-    local bin match cmd segment opt value
+    local bin match cmd segment opt value before
     bin=$(binary)
     if [[ -z "$bin" ]]; then
         tmux display-message "claude-usage: binary not found; run 'go build -o bin/claude-usage .' in $CURRENT_DIR"
@@ -55,6 +55,12 @@ main() {
     cmd+=" --dim-color '$(escape "$(option @claude-usage-dim-color colour244)")'"
 
     segment="#{?#{m/r:$match,#{pane_current_command}},#($cmd)$(option @claude-usage-suffix ' '),}"
+
+    before=$(option @claude-usage-insert-before "")
+    value=$(tmux show-option -gqv status-right)
+    if [[ -n "$before" && "$value" != *"$PLACEHOLDER"* && "$value" == *"$before"* ]]; then
+        tmux set-option -g status-right "${value/"$before"/"$PLACEHOLDER$before"}"
+    fi
 
     for opt in status-left status-right; do
         value=$(tmux show-option -gqv "$opt")
