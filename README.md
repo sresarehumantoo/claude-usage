@@ -2,17 +2,6 @@
 
 Shows your Claude subscription usage (the 5-hour session limit, the weekly limit and any per-model weekly limits) in the terminal, and in the tmux status bar while the active pane is running Claude Code.
 
-It reads the OAuth login Claude Code stores in `~/.claude/.credentials.json` (or `$CLAUDE_CONFIG_DIR`, or `$CLAUDE_CODE_OAUTH_TOKEN`) and queries the same usage endpoint as `/usage`. It never refreshes the token itself: if it has expired, starting `claude` refreshes it.
-
-## CLI
-
-```sh
-make install   # builds and installs to ~/.local/bin; PREFIX=/usr/local to change
-claude-usage
-```
-
-`make uninstall` removes it again.
-
 ```
 Session (5h)  ████████░░░░░░░░░░░░░░░░░░░░░░  27.1%  resets in 4h11m (17:10)
 Weekly        █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3.6%  resets in 6d23h (Tue 15 Dec 12:00)
@@ -20,20 +9,65 @@ Weekly Fable  ░░░░░░░░░░░░░░░░░░░░░░
 Extra usage   off
 ```
 
-Flags: `--json` prints the raw response, `--tmux` prints the status-bar line, `--max-age 60s` reuses a cached response (kept in `~/.cache/claude-usage/`), `--warn`/`--crit` set the color thresholds in percent. See `--help`.
+It uses the login Claude Code already has, and queries the same usage endpoint as Claude Code's `/usage` command. That endpoint is not a documented public API, so it may change without notice.
+
+## Install
+
+With Go 1.21 or newer:
+
+```sh
+go install github.com/sresarehumantoo/claude-usage@latest
+```
+
+Or from a clone, `make install` builds it into `~/.local/bin` (set `PREFIX` to change that), and `make uninstall` removes it. Prebuilt binaries for Linux and macOS are on the releases page.
+
+## Usage
+
+```sh
+claude-usage           # bars for every limit
+claude-usage --json    # the raw API response
+claude-usage --tmux    # the status-bar line
+```
+
+| Flag | Default | |
+| --- | --- | --- |
+| `--max-age` | `0`, or `60s` with `--tmux` | reuse a cached response younger than this |
+| `--warn` / `--crit` | `50` / `80` | percent at which a limit turns yellow / red |
+| `--ok-color`, `--warn-color`, `--crit-color`, `--dim-color` | `green`, `yellow`, `red`, `colour244` | tmux colors for `--tmux` |
+| `--version` | | print the version |
+
+Color in the terminal follows `NO_COLOR` and is off when output is not a terminal.
+
+### Credentials
+
+In order, it uses:
+
+1. `CLAUDE_CODE_OAUTH_TOKEN`, if set.
+2. `$CLAUDE_CONFIG_DIR/.credentials.json`, by default `~/.claude/.credentials.json` (Linux, and macOS if present).
+3. On macOS, the `Claude Code-credentials` Keychain item. macOS may ask once to allow access.
+
+It never refreshes the token itself, because that would rotate the refresh token and log Claude Code out. If the token has expired, start `claude` once. API key logins have no plan limits, so there is nothing to show.
+
+Responses are cached per account in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS). When a fetch fails, the last cached response is shown and marked as stale.
 
 ## tmux plugin
 
-With TPM, add the plugin, then put `#{claude_usage}` where you want it in `status-right` (or `status-left`). The placeholder must be set before TPM runs.
+Requires tmux 3.0 or newer. Put `#{claude_usage}` where you want it in `status-right` (or `status-left`) before TPM runs, and add the plugin:
 
 ```tmux
 set -g status-right '#{claude_usage}%R'
-set -g @plugin '<path-or-repo>/claude-usage'
+set -g @plugin 'sresarehumantoo/claude-usage'
 ```
 
-Without TPM: `run-shell ~/projects/claude-usage/claude-usage.tmux` after setting `status-right`.
+Without TPM, run the plugin script after setting `status-right`:
 
-The plugin builds `bin/claude-usage` on first load if Go is installed. The segment shows only the session and weekly limits, like `5h 27% 4h10m · wk 4%`, and it refreshes every `status-interval`; the API is called at most once per `@claude-usage-max-age`. A trailing `?` means the last fetch failed and cached data is shown.
+```tmux
+run-shell /path/to/claude-usage/claude-usage.tmux
+```
+
+The segment shows only the session and weekly limits, like `5h 27% 4h10m · wk 4%`, and only while the active pane's command matches `@claude-usage-match`. It refreshes every `status-interval`, but the API is called at most once per `@claude-usage-max-age`. A trailing `?` means the last fetch failed and cached data is shown. Without a subscription login the segment stays empty; run `claude-usage` in a terminal to see why.
+
+The plugin uses `bin/claude-usage` in the plugin directory, building or rebuilding it when Go is installed and the sources are newer. Otherwise it uses `claude-usage` from `PATH`, or `@claude-usage-bin`.
 
 | Option | Default | |
 | --- | --- | --- |
@@ -44,6 +78,17 @@ The plugin builds `bin/claude-usage` on first load if Go is installed. The segme
 | `@claude-usage-dim-color` | `colour244` | labels and reset time |
 | `@claude-usage-suffix` | a space | text after the segment |
 | `@claude-usage-insert-before` | | instead of the placeholder, insert the segment before the first occurrence of this text in `status-right` |
-| `@claude-usage-bin` | | use this binary instead of building one |
+| `@claude-usage-bin` | | use this binary instead |
 
-The segment only sets foreground colors, so it inherits the background of whatever segment it sits in.
+Option values must not contain `'`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in.
+
+## Development
+
+```sh
+make test   # go test -race ./...
+make ci     # gofmt, go vet, golangci-lint, shellcheck and tests, as CI runs them
+```
+
+## License
+
+MIT
