@@ -65,7 +65,7 @@ Without TPM, run the plugin script after setting `status-right`:
 run-shell /path/to/claude-usage/claude-usage.tmux
 ```
 
-The segment shows only the session and weekly limits, like `5h 27% 4h10m · wk 4%`, and only while the active pane's command matches `@claude-usage-match`. It refreshes every `status-interval`, but the API is called at most once per `@claude-usage-max-age`. A trailing `?` means the last fetch failed and cached data is shown. Without a subscription login the segment stays empty; run `claude-usage` in a terminal to see why.
+The segment shows only the session and weekly limits, like `5h 27% 4h10m · wk 4%`, and only while the active pane's command matches `@claude-usage-match`. It refreshes every `status-interval`, but the API is called at most once per `@claude-usage-max-age`. A trailing `?` means the last fetch failed and cached data is shown; a failed fetch is retried after `@claude-usage-max-age`, or later if the API sends `Retry-After`. Without a subscription login the segment stays empty; run `claude-usage` in a terminal to see why.
 
 The plugin uses `bin/claude-usage` in the plugin directory, building or rebuilding it when Go is installed and the sources are newer. Otherwise it uses `claude-usage` from `PATH`, or `@claude-usage-bin`.
 
