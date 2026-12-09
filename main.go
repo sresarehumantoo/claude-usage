@@ -27,7 +27,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print the raw API response")
 	tmux := fs.Bool("tmux", false, "print a compact line with tmux styles for status-right")
-	maxAge := fs.Duration("max-age", -1, "reuse a cached response younger than this (default 0, or 60s with --tmux)")
+	maxAge := fs.Duration("max-age", -1, "reuse a cached response younger than this (default 0, or 5m with --tmux)")
 	warnAt := fs.Float64("warn", 50, "percent at which a limit shows as warning")
 	critAt := fs.Float64("crit", 80, "percent at which a limit shows as critical")
 	okColor := fs.String("ok-color", "green", "tmux color below --warn")
@@ -52,7 +52,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *maxAge < 0 {
 		*maxAge = 0
 		if *tmux {
-			*maxAge = 60 * time.Second
+			*maxAge = 5 * time.Minute
 		}
 	}
 
