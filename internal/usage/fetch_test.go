@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -120,6 +121,52 @@ func TestGetBacksOffAfterFailure(t *testing.T) {
 	}
 	if _, err := os.Stat(f.failureFile()); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("failure marker left after success: %v", err)
+	}
+}
+
+func TestGetConcurrentCallersShareOneFetch(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		w.Write([]byte(okBody))
+	})
+	var wg sync.WaitGroup
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			snap, err := f.Get(context.Background(), time.Minute)
+			if err != nil || snap.Stale || string(snap.Body) != okBody {
+				t.Errorf("got %q stale=%v err=%v", snap.Body, snap.Stale, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := calls.Load(); n != 1 {
+		t.Errorf("server called %d times, want 1", n)
+	}
+}
+
+func TestGetLockTimeoutFallsBackToStaleCache(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	if _, err := f.Get(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	os.Chtimes(f.CacheFile, old, old)
+
+	unlock, err := f.lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	snap, err := f.Get(ctx, time.Minute)
+	if !errors.Is(err, context.DeadlineExceeded) || !snap.Stale || string(snap.Body) != okBody {
+		t.Fatalf("got %q stale=%v err=%v, want the stale cache and a timeout", snap.Body, snap.Stale, err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("server called %d times, want 1", n)
 	}
 }
 
