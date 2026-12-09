@@ -67,7 +67,7 @@ main() {
 
     match=$(escape_cond "$(option @claude-usage-match '^claude$')")
     cmd="'$(escape_job "$bin")' --tmux"
-    cmd+=" --max-age $(option @claude-usage-max-age 60s)"
+    cmd+=" --max-age $(option @claude-usage-max-age 5m)"
     cmd+=" --warn $(option @claude-usage-warn 50) --crit $(option @claude-usage-crit 80)"
     cmd+=" --ok-color '$(escape_job "$(option @claude-usage-ok-color green)")'"
     cmd+=" --warn-color '$(escape_job "$(option @claude-usage-warn-color yellow)")'"

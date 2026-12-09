@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -123,6 +124,52 @@ func TestGetBacksOffAfterFailure(t *testing.T) {
 	}
 }
 
+func TestGetConcurrentCallersShareOneFetch(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		w.Write([]byte(okBody))
+	})
+	var wg sync.WaitGroup
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			snap, err := f.Get(context.Background(), time.Minute)
+			if err != nil || snap.Stale || string(snap.Body) != okBody {
+				t.Errorf("got %q stale=%v err=%v", snap.Body, snap.Stale, err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := calls.Load(); n != 1 {
+		t.Errorf("server called %d times, want 1", n)
+	}
+}
+
+func TestGetLockTimeoutFallsBackToStaleCache(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	if _, err := f.Get(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	os.Chtimes(f.CacheFile, old, old)
+
+	unlock, err := f.lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	snap, err := f.Get(ctx, time.Minute)
+	if !errors.Is(err, context.DeadlineExceeded) || !snap.Stale || string(snap.Body) != okBody {
+		t.Fatalf("got %q stale=%v err=%v, want the stale cache and a timeout", snap.Body, snap.Stale, err)
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("server called %d times, want 1", n)
+	}
+}
+
 func TestGetHonorsRetryAfter(t *testing.T) {
 	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "600")
@@ -136,6 +183,43 @@ func TestGetHonorsRetryAfter(t *testing.T) {
 	f.Get(context.Background(), time.Minute)
 	if n := calls.Load(); n != 1 {
 		t.Errorf("server called %d times, want 1", n)
+	}
+}
+
+func TestGetBackoffGrowsWithConsecutiveFailures(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	})
+	for i, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute} {
+		f.Get(context.Background(), time.Minute)
+		fl, ok := f.readFailure()
+		if wait := time.Until(fl.Until); !ok || fl.Count != i+1 || wait > want || wait < want-5*time.Second {
+			t.Fatalf("failure %d = %+v, %v; want count %d and a wait of %v", i+1, fl, ok, i+1, want)
+		}
+		fl.Until = time.Now().Add(-time.Second)
+		f.writeFailure(fl)
+	}
+	if n := calls.Load(); n != 3 {
+		t.Errorf("server called %d times, want 3", n)
+	}
+}
+
+func TestBackoff(t *testing.T) {
+	for _, c := range []struct {
+		base     time.Duration
+		failures int
+		want     time.Duration
+	}{
+		{time.Minute, 1, time.Minute},
+		{time.Minute, 3, 4 * time.Minute},
+		{time.Minute, 10, maxBackoff},
+		{5 * time.Minute, 4, maxBackoff},
+		{time.Hour, 3, time.Hour},
+		{0, 5, 0},
+	} {
+		if got := backoff(c.base, c.failures); got != c.want {
+			t.Errorf("backoff(%v, %d) = %v, want %v", c.base, c.failures, got, c.want)
+		}
 	}
 }
 
