@@ -48,8 +48,9 @@ func CacheFile(account string) string {
 // Get returns the usage body, from the cache when it is younger than maxAge.
 // When a fetch fails but a cache exists, it returns the stale snapshot along
 // with the fetch error. With maxAge set, a failed request is not retried for
-// maxAge, or for longer if the server sent Retry-After, so a status line
-// redrawing every few seconds cannot keep a rate limit tripped.
+// maxAge, doubling with each consecutive failure up to maxBackoff, or for
+// longer if the server sent Retry-After, so a status line redrawing every few
+// seconds cannot keep a rate limit tripped.
 func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
 	cached, cachedAt, cacheErr := f.readCache()
 	if cacheErr == nil && maxAge > 0 && time.Since(cachedAt) < maxAge {
@@ -77,19 +78,31 @@ func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 }
 
 func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, error) {
-	if fl, ok := f.readFailure(); maxAge > 0 && ok && time.Now().Before(fl.Until) {
+	fl, ok := f.readFailure()
+	if maxAge > 0 && ok && time.Now().Before(fl.Until) {
 		return nil, errors.New(fl.Err)
 	}
 	body, retryAfter, err := f.fetch(ctx)
 	if err != nil {
 		if retryAfter >= 0 {
-			f.writeFailure(err, max(maxAge, retryAfter))
+			n := fl.Count + 1
+			f.writeFailure(failure{Until: time.Now().Add(max(backoff(maxAge, n), retryAfter)), Err: err.Error(), Count: n})
 		}
 		return nil, err
 	}
 	f.writeCache(body)
 	f.clearFailure()
 	return body, nil
+}
+
+const maxBackoff = 30 * time.Minute
+
+func backoff(base time.Duration, failures int) time.Duration {
+	d := base
+	for i := 1; i < failures && d < maxBackoff; i++ {
+		d = min(2*d, maxBackoff)
+	}
+	return d
 }
 
 // lock serializes fetches across processes, so that tmux clients whose caches
@@ -167,6 +180,7 @@ func parseRetryAfter(v string, now time.Time) time.Duration {
 type failure struct {
 	Until time.Time `json:"until"`
 	Err   string    `json:"error"`
+	Count int       `json:"count"`
 }
 
 func (f *Fetcher) failureFile() string {
@@ -185,11 +199,11 @@ func (f *Fetcher) readFailure() (failure, bool) {
 	return fl, true
 }
 
-func (f *Fetcher) writeFailure(err error, wait time.Duration) {
+func (f *Fetcher) writeFailure(fl failure) {
 	if f.CacheFile == "" {
 		return
 	}
-	b, _ := json.Marshal(failure{Until: time.Now().Add(wait), Err: err.Error()})
+	b, _ := json.Marshal(fl)
 	if os.MkdirAll(filepath.Dir(f.CacheFile), 0o700) == nil {
 		_ = os.WriteFile(f.failureFile(), b, 0o600)
 	}

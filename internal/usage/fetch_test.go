@@ -186,6 +186,43 @@ func TestGetHonorsRetryAfter(t *testing.T) {
 	}
 }
 
+func TestGetBackoffGrowsWithConsecutiveFailures(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	})
+	for i, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute} {
+		f.Get(context.Background(), time.Minute)
+		fl, ok := f.readFailure()
+		if wait := time.Until(fl.Until); !ok || fl.Count != i+1 || wait > want || wait < want-5*time.Second {
+			t.Fatalf("failure %d = %+v, %v; want count %d and a wait of %v", i+1, fl, ok, i+1, want)
+		}
+		fl.Until = time.Now().Add(-time.Second)
+		f.writeFailure(fl)
+	}
+	if n := calls.Load(); n != 3 {
+		t.Errorf("server called %d times, want 3", n)
+	}
+}
+
+func TestBackoff(t *testing.T) {
+	for _, c := range []struct {
+		base     time.Duration
+		failures int
+		want     time.Duration
+	}{
+		{time.Minute, 1, time.Minute},
+		{time.Minute, 3, 4 * time.Minute},
+		{time.Minute, 10, maxBackoff},
+		{5 * time.Minute, 4, maxBackoff},
+		{time.Hour, 3, time.Hour},
+		{0, 5, 0},
+	} {
+		if got := backoff(c.base, c.failures); got != c.want {
+			t.Errorf("backoff(%v, %d) = %v, want %v", c.base, c.failures, got, c.want)
+		}
+	}
+}
+
 func TestGetTokenErrorIsNotThrottled(t *testing.T) {
 	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
 	f.Token = func() (string, error) { return "", ErrNoLogin }
