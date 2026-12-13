@@ -127,11 +127,14 @@ func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 	return Snapshot{}, err
 }
 
-// fresh treats a cache from the future as stale, since its age is unknown.
+// fresh treats a cache from the future as stale, since its age is unknown,
+// but allows clockSkew because file times can run slightly ahead of time.Now.
 func fresh(cachedAt time.Time, maxAge time.Duration) bool {
 	age := time.Since(cachedAt)
-	return age >= 0 && age < maxAge
+	return age > -clockSkew && age < maxAge
 }
+
+const clockSkew = time.Second
 
 func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, error) {
 	now := time.Now()

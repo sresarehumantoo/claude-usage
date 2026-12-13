@@ -718,6 +718,23 @@ func TestGetTreatsFutureCacheAsStale(t *testing.T) {
 	}
 }
 
+func TestFreshAllowsClockSkew(t *testing.T) {
+	now := time.Now()
+	for _, c := range []struct {
+		at   time.Time
+		want bool
+	}{
+		{now.Add(-time.Minute), true},
+		{now.Add(100 * time.Millisecond), true},
+		{now.Add(time.Hour), false},
+		{now.Add(-10 * time.Minute), false},
+	} {
+		if got := fresh(c.at, 5*time.Minute); got != c.want {
+			t.Errorf("fresh(now%+v) = %v, want %v", c.at.Sub(now).Round(time.Millisecond), got, c.want)
+		}
+	}
+}
+
 func TestFailureClamp(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	far := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
