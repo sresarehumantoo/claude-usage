@@ -311,14 +311,27 @@ func TestGetRateLimitSaysWhenToRetry(t *testing.T) {
 			t.Fatalf("call %d: want an error", i)
 		}
 		msg := err.Error()
-		at := time.Now().Add(10 * time.Minute).Local()
-		want, prev := "retry after "+at.Format("15:04"), "retry after "+at.Add(-time.Minute).Format("15:04")
+		now := time.Now()
+		at := now.Add(10 * time.Minute)
+		want, prev := "retry after "+ShortTime(at, now), "retry after "+ShortTime(at.Add(-time.Minute), now)
 		if !strings.Contains(msg, "429 Too Many Requests") || !strings.Contains(msg, want) && !strings.Contains(msg, prev) {
 			t.Errorf("call %d: %q, want the status and %q", i, msg, want)
 		}
 		if strings.Contains(msg, secret) {
 			t.Errorf("call %d: %q contains the token", i, msg)
 		}
+	}
+}
+
+func TestGetRateLimitRetryOnAnotherDay(t *testing.T) {
+	at := time.Now().Add(48 * time.Hour).Truncate(time.Minute).Add(30 * time.Second)
+	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", at.UTC().Format(http.TimeFormat))
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	})
+	want := "retry after " + at.Local().Format("Mon 2 Jan 15:04")
+	if _, err := f.Get(context.Background(), 0); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v, want %q", err, want)
 	}
 }
 

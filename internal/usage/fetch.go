@@ -92,7 +92,7 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 			now := time.Now()
 			until := now.Add(max(backoff(maxAge, n), retryAfter))
 			if until.After(now) {
-				err = fmt.Errorf("%w; retry after %s", err, until.Local().Format("15:04"))
+				err = fmt.Errorf("%w; retry after %s", err, ShortTime(until, now))
 			}
 			f.writeFailure(failure{Until: until, Err: err.Error(), Count: n})
 		}
@@ -101,6 +101,16 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	f.writeCache(body)
 	f.clearFailure()
 	return body, nil
+}
+
+// ShortTime formats t in now's location as 15:04, adding the date when t is
+// on another day.
+func ShortTime(t, now time.Time) string {
+	t = t.In(now.Location())
+	if ty, tm, td := t.Date(); ty != now.Year() || tm != now.Month() || td != now.Day() {
+		return t.Format("Mon 2 Jan 15:04")
+	}
+	return t.Format("15:04")
 }
 
 const maxBackoff = 30 * time.Minute
