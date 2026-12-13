@@ -50,8 +50,7 @@ func (f *Fetcher) ClaimRefresh(maxAge time.Duration) bool {
 			return false
 		}
 	}
-	writeFile(g.root, g.refreshMarker(), nil)
-	return true
+	return writeFile(g.root, g.refreshMarker(), nil)
 }
 
 // ReleaseRefresh removes the mark ClaimRefresh set.

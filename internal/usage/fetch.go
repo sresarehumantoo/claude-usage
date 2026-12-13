@@ -529,16 +529,18 @@ func readFile(root *os.Root, name string) ([]byte, time.Time, error) {
 }
 
 // writeFile replaces name with a new file instead of writing through it, so a
-// symlink at name is replaced rather than followed.
-func writeFile(root *os.Root, name string, data []byte) {
+// symlink at name is replaced rather than followed. It reports whether it did.
+func writeFile(root *os.Root, name string, data []byte) bool {
 	tmp := name + "-" + rand.Text() + ".tmp"
 	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return
+		return false
 	}
 	_, werr := file.Write(data)
 	cerr := file.Close()
 	if werr != nil || cerr != nil || root.Rename(tmp, name) != nil {
 		_ = root.Remove(tmp)
+		return false
 	}
+	return true
 }

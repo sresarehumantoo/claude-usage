@@ -126,3 +126,17 @@ func TestClaimRefreshMarkerFromTheFuture(t *testing.T) {
 		}
 	}
 }
+
+func TestClaimRefreshUnwritableMarker(t *testing.T) {
+	f := newClaimFetcher(t)
+	if err := os.MkdirAll(f.CacheFile+".refreshing", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(f.CacheFile+".refreshing", old, old); err != nil {
+		t.Fatal(err)
+	}
+	if f.ClaimRefresh(time.Minute) {
+		t.Error("claim granted with a directory in place of the marker")
+	}
+}
