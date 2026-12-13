@@ -85,7 +85,7 @@ run-shell /path/to/claude-usage/claude-usage.tmux
 
 The segment shows the session and weekly limits, like `5h 27% 4h10m · wk 3%`, and per-model weekly limits only if `@claude-usage-scoped` asks for them, like `5h 27% 4h10m · wk 3% · fable 62%`. It shows only while the active pane's command matches `@claude-usage-match`. It refreshes every `status-interval`, but the API is called at most once per `@claude-usage-max-age`, however many tmux clients are attached. A trailing `?` means the last fetch failed and cached data is shown; a failed fetch is retried after `@claude-usage-max-age`, doubling after each consecutive failure up to 30 minutes, or later if the API sends `Retry-After`. Without a subscription login the segment stays empty; run `claude-usage` in a terminal to see why.
 
-The plugin uses `bin/claude-usage` in the plugin directory, building or rebuilding it when Go is installed and the sources are newer. Otherwise it uses `claude-usage` from `PATH`, or `@claude-usage-bin`.
+The plugin uses `@claude-usage-bin` if it is set. Otherwise it uses `bin/claude-usage` in the plugin directory, building or rebuilding it when Go is installed and the sources are newer, and then `claude-usage` from `PATH`. A failed build shows a message, and an earlier build is still used if there is one.
 
 | Option | Default | |
 | --- | --- | --- |
@@ -98,11 +98,11 @@ The plugin uses `bin/claude-usage` in the plugin directory, building or rebuildi
 | `@claude-usage-suffix` | a space | text after the segment |
 | `@claude-usage-insert-before` | | instead of the placeholder, insert the segment before the first occurrence of this text in `status-right` |
 | `@claude-usage-config-dir` | | Claude Code config directory of the account to show, passed as `--config-dir` |
-| `@claude-usage-bin` | | use this binary instead |
+| `@claude-usage-bin` | | use this binary, without building `bin/claude-usage` |
 
 tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment shows that one account in every pane, whichever account each pane's Claude Code uses.
 
-Option values must not contain `'`. An `@claude-usage-scoped` value other than `off`, `warn` or `always` shows a message when the plugin loads and leaves the segment out, and `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the foreground of `status-right-style` (or `status-left-style`). To keep an inline color after the segment, repeat it after the placeholder, as in `#[fg=blue]#{claude_usage}#[fg=blue]%R`.
+`@claude-usage-max-age` must be a duration like `5m` or `1h30m`, `@claude-usage-warn` and `-crit` must be numbers, `@claude-usage-scoped` must be `off`, `warn` or `always`, and parentheses in the binary path, colors and config directory must be balanced. Otherwise the plugin shows a message when it loads and leaves the segment out. `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. tmux does not expand `#(...)`, `#{...}` or short aliases like `#H` in `@claude-usage-match` and `@claude-usage-suffix`, but `#[...]` styles in the suffix apply. tmux still runs `%` sequences in option values through strftime, so avoid `%` in them. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the foreground of `status-right-style` (or `status-left-style`). To keep an inline color after the segment, repeat it after the placeholder, as in `#[fg=blue]#{claude_usage}#[fg=blue]%R`.
 
 ## Troubleshooting
 
@@ -119,8 +119,10 @@ Option values must not contain `'`. An `@claude-usage-scoped` value other than `
 ## Development
 
 ```sh
-make test   # go test -race ./...
-make ci     # gofmt, go vet, golangci-lint, shellcheck and tests, as CI runs them
+make test          # go test -race ./...
+make test-plugin   # the tmux plugin against a private tmux server and a stub binary
+make ci            # gofmt, go vet, golangci-lint, shellcheck and tests, as CI runs them,
+                   # and test-plugin if tmux is installed
 ```
 
 ## License
