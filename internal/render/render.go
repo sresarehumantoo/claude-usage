@@ -127,8 +127,8 @@ func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool
 	if stale {
 		line += fmt.Sprintf(" #[fg=%s]?", c.Dim)
 	}
-	// tmux 3.0 has no push-default/pop-default to restore the style the
-	// segment was inserted into, so fall back to the default foreground.
+	// Not push-default/pop-default: pop-default resets the default to
+	// status-style, so a later #[default] would lose status-right-style.
 	return line + "#[fg=default]"
 }
 
