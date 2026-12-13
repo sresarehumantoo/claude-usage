@@ -109,18 +109,27 @@ func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 }
 
 func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, error) {
+	now := time.Now()
+	fl, ok := f.readFailure()
+	// A failure without a token is one loading it, which on macOS runs
+	// security every time and may ask for Keychain access again.
+	if ok && fl.Token == "" && maxAge > 0 && now.Before(fl.Until) {
+		return nil, errors.New(fl.Err)
+	}
 	token, err := f.Token()
 	if err != nil {
+		if maxAge > 0 {
+			f.writeFailure(failure{Until: now.Add(min(maxAge, tokenRetry)), RetryAfter: fl.RetryAfter, Err: stripControl(err.Error())})
+		}
 		return nil, err
 	}
 	// A new token, such as one Claude Code just refreshed, resets the backoff
 	// but not the server's Retry-After, which is for the account.
 	id := tokenID(token)
-	fl, ok := f.readFailure()
 	if ok && fl.Token != id {
 		fl.Until, fl.Count = time.Time{}, 0
 	}
-	if now := time.Now(); ok && (now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)) {
+	if ok && (now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)) {
 		return nil, errors.New(fl.Err)
 	}
 	body, status, retryAfter, err := f.fetch(ctx, token)
@@ -130,7 +139,7 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 		return body, nil
 	}
 	// Runs without maxAge ignore the backoff, so they leave its count alone.
-	now := time.Now()
+	now = time.Now()
 	next := failure{Until: fl.Until, Count: fl.Count, Token: id}
 	if retryAfter > 0 {
 		next.RetryAfter = now.Add(retryAfter)
@@ -168,6 +177,10 @@ func ShortTime(t, now time.Time) string {
 }
 
 const maxBackoff = 30 * time.Minute
+
+// tokenRetry is how long runs with a max age wait after failing to load the
+// token. It is short, so that logging in shows up soon.
+const tokenRetry = time.Minute
 
 func backoff(base time.Duration, failures int) time.Duration {
 	d := base

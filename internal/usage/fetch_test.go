@@ -245,12 +245,37 @@ func TestBackoff(t *testing.T) {
 	}
 }
 
-func TestGetTokenErrorIsNotThrottled(t *testing.T) {
-	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
-	f.Token = func() (string, error) { return "", ErrNoLogin }
-	f.Get(context.Background(), time.Minute)
-	if _, ok := f.readFailure(); ok {
-		t.Error("a missing login was recorded as a failed request")
+func TestGetTokenErrorIsThrottledBriefly(t *testing.T) {
+	for _, c := range []struct {
+		maxAge, want time.Duration
+	}{
+		{5 * time.Minute, tokenRetry},
+		{30 * time.Second, 30 * time.Second},
+	} {
+		f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+		var loads int
+		denied := errors.New("reading the macOS Keychain: exit status 51")
+		f.Token = func() (string, error) { loads++; return "", denied }
+		for i := 0; i < 3; i++ {
+			if _, err := f.Get(context.Background(), c.maxAge); err == nil || !strings.Contains(err.Error(), "exit status 51") {
+				t.Fatalf("max age %v, call %d: err = %v", c.maxAge, i, err)
+			}
+		}
+		fl, ok := f.readFailure()
+		if wait := time.Until(fl.Until); loads != 1 || !ok || fl.Count != 0 || wait > c.want || wait < c.want-5*time.Second {
+			t.Errorf("max age %v: %d token loads, failure %+v; want 1 load and a wait of %v", c.maxAge, loads, fl, c.want)
+		}
+		f.Get(context.Background(), 0)
+		if loads != 2 {
+			t.Errorf("max age %v: a terminal run did not retry the token", c.maxAge)
+		}
+
+		f.Token = func() (string, error) { return "tok", nil }
+		fl.Until = time.Now().Add(-time.Second)
+		f.writeFailure(fl)
+		if snap, err := f.Get(context.Background(), c.maxAge); err != nil || string(snap.Body) != okBody || calls.Load() != 1 {
+			t.Errorf("max age %v: got %q, %v after the token loaded", c.maxAge, snap.Body, err)
+		}
 	}
 }
 
