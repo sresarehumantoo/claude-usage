@@ -60,8 +60,14 @@ func TestLoadCredentialsMissingFile(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("falls back to the Keychain on macOS")
 	}
-	if _, err := LoadCredentials(t.TempDir(), time.Now()); !errors.Is(err, os.ErrNotExist) || !errors.Is(err, ErrNoLogin) {
-		t.Errorf("err = %v, want not exist and ErrNoLogin", err)
+	if _, err := LoadCredentials(t.TempDir(), time.Now()); !errors.Is(err, os.ErrNotExist) || !errors.Is(err, ErrNoLogin) || strings.Contains(err.Error(), "API key") {
+		t.Errorf("err = %v, want not exist and ErrNoLogin without the API key remark", err)
+	}
+}
+
+func TestParseCredentialsAPIKeyRemark(t *testing.T) {
+	if _, err := ParseCredentials([]byte(`{}`), time.Now()); !errors.Is(err, ErrNoLogin) || !strings.Contains(err.Error(), "API key users have no plan limits") {
+		t.Errorf("err = %v, want ErrNoLogin with the API key remark", err)
 	}
 }
 

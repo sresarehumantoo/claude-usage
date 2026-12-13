@@ -15,7 +15,7 @@ import (
 )
 
 var (
-	ErrNoLogin = errors.New("no Claude subscription login found (API key users have no plan limits)")
+	ErrNoLogin = errors.New("no Claude subscription login found")
 	ErrExpired = errors.New("access token expired; start `claude` once to refresh it")
 	errNoHome  = errors.New("no home directory to find .claude in; set CLAUDE_CONFIG_DIR or --config-dir")
 	errNoItem  = errors.New("no such item")
@@ -144,7 +144,7 @@ func ParseCredentials(data []byte, now time.Time) (Credentials, error) {
 		return Credentials{}, err
 	}
 	if f.OAuth == nil || f.OAuth.AccessToken == "" {
-		return Credentials{}, ErrNoLogin
+		return Credentials{}, fmt.Errorf("%w (API key users have no plan limits)", ErrNoLogin)
 	}
 	if f.OAuth.ExpiresAt > 0 && now.UnixMilli() >= f.OAuth.ExpiresAt {
 		return Credentials{}, ErrExpired
