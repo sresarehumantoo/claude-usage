@@ -136,6 +136,32 @@ func fresh(cachedAt time.Time, maxAge time.Duration) bool {
 
 const clockSkew = time.Second
 
+// Cached returns the cached response without fetching, with Stale set when
+// it is not younger than maxAge. Like Get, it shows nothing older than
+// maxStale or after the login was found gone.
+func (f *Fetcher) Cached(maxAge time.Duration) (Snapshot, error) {
+	if f.CacheFile == "" {
+		return Snapshot{}, errNoCacheDir
+	}
+	g := *f
+	var err error
+	if g.root, err = openCache(filepath.Dir(f.CacheFile)); err != nil {
+		return Snapshot{CacheErr: err}, err
+	}
+	defer g.root.Close()
+	body, at, err := g.readCache()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if time.Since(at).Abs() > maxStale {
+		return Snapshot{}, errors.New("the cache is too old to show")
+	}
+	if fl, ok := g.readFailure(); ok && fl.NoLogin {
+		return Snapshot{}, ErrNoLogin
+	}
+	return Snapshot{Body: body, FetchedAt: at, Stale: !fresh(at, maxAge)}, nil
+}
+
 func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, error) {
 	now := time.Now()
 	fl, ok := f.readFailure()
