@@ -4,7 +4,12 @@ package usage
 
 import (
 	"encoding/json"
+	"errors"
+	"math"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -14,8 +19,9 @@ const (
 )
 
 type Window struct {
-	Utilization float64    `json:"utilization"`
-	ResetsAt    *time.Time `json:"resets_at"`
+	Utilization        float64    `json:"utilization"`
+	UtilizationPrecise *float64   `json:"utilization_precise"`
+	ResetsAt           *time.Time `json:"resets_at"`
 }
 
 type Limit struct {
@@ -43,12 +49,145 @@ type Usage struct {
 	ExtraUsage *ExtraUsage `json:"extra_usage"`
 }
 
+// Parse decodes the response field by field, since the endpoint is
+// undocumented: a field of an unexpected type is dropped or defaulted, and a
+// limit without a kind or a percentage is skipped. It only fails when the body
+// is not a JSON object or has none of the fields this package knows.
 func Parse(body []byte) (*Usage, error) {
-	var u Usage
-	if err := json.Unmarshal(body, &u); err != nil {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(body, &top); err != nil {
 		return nil, err
 	}
-	return &u, nil
+	known := false
+	for _, k := range []string{"five_hour", "seven_day", "limits", "extra_usage"} {
+		if _, ok := top[k]; ok {
+			known = true
+		}
+	}
+	if !known {
+		return nil, errors.New("no usage fields in response")
+	}
+
+	u := &Usage{
+		FiveHour:   parseWindow(top["five_hour"]),
+		SevenDay:   parseWindow(top["seven_day"]),
+		ExtraUsage: parseExtraUsage(top["extra_usage"]),
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(top["limits"], &entries) == nil {
+		for _, e := range entries {
+			if l, ok := parseLimit(e); ok {
+				u.Limits = append(u.Limits, l)
+			}
+		}
+	}
+	return u, nil
+}
+
+func parseLimit(raw json.RawMessage) (Limit, bool) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return Limit{}, false
+	}
+	l := Limit{
+		Kind:           clean(text(m["kind"])),
+		PercentPrecise: number(m["percent_precise"]),
+		ResetsAt:       timestamp(m["resets_at"]),
+		IsActive:       flag(m["is_active"]),
+	}
+	p := number(m["percent"])
+	if l.Kind == "" || p == nil && l.PercentPrecise == nil && (!absent(m["percent"]) || !absent(m["percent_precise"])) {
+		return Limit{}, false
+	}
+	if p != nil {
+		l.Percent = *p
+	}
+	if json.Unmarshal(m["scope"], &l.Scope) != nil {
+		l.Scope = nil
+	}
+	if l.Scope != nil && l.Scope.Model != nil {
+		l.Scope.Model.DisplayName = clean(l.Scope.Model.DisplayName)
+	}
+	return l, true
+}
+
+// absent treats a missing or null value as 0%, as the API sends before any usage.
+func absent(raw json.RawMessage) bool {
+	return len(raw) == 0 || string(raw) == "null"
+}
+
+func parseWindow(raw json.RawMessage) *Window {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return nil
+	}
+	u, p := number(m["utilization"]), number(m["utilization_precise"])
+	if u == nil && p == nil && (!absent(m["utilization"]) || !absent(m["utilization_precise"])) {
+		return nil
+	}
+	w := &Window{UtilizationPrecise: p, ResetsAt: timestamp(m["resets_at"])}
+	if u != nil {
+		w.Utilization = *u
+	}
+	return w
+}
+
+func parseExtraUsage(raw json.RawMessage) *ExtraUsage {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return nil
+	}
+	return &ExtraUsage{IsEnabled: flag(m["is_enabled"]), Utilization: number(m["utilization"])}
+}
+
+const maxLabel = 64
+
+// clean makes a string from the API or the cache safe to print: control
+// characters would let it inject terminal escape sequences.
+func clean(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > maxLabel {
+		s = string(r[:maxLabel])
+	}
+	return s
+}
+
+func text(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) != nil {
+		return ""
+	}
+	return s
+}
+
+func number(raw json.RawMessage) *float64 {
+	var f *float64
+	if json.Unmarshal(raw, &f) == nil {
+		return f
+	}
+	v, err := strconv.ParseFloat(text(raw), 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	return &v
+}
+
+func timestamp(raw json.RawMessage) *time.Time {
+	t, err := time.Parse(time.RFC3339, text(raw))
+	if err != nil {
+		return nil
+	}
+	return &t
+}
+
+func flag(raw json.RawMessage) bool {
+	var b bool
+	return json.Unmarshal(raw, &b) == nil && b
 }
 
 func (l Limit) Value() float64 {
@@ -73,10 +212,14 @@ func (u *Usage) AllLimits() []Limit {
 	}
 	var out []Limit
 	if u.FiveHour != nil {
-		out = append(out, Limit{Kind: KindSession, Percent: u.FiveHour.Utilization, ResetsAt: u.FiveHour.ResetsAt})
+		out = append(out, u.FiveHour.limit(KindSession))
 	}
 	if u.SevenDay != nil {
-		out = append(out, Limit{Kind: KindWeeklyAll, Percent: u.SevenDay.Utilization, ResetsAt: u.SevenDay.ResetsAt})
+		out = append(out, u.SevenDay.limit(KindWeeklyAll))
 	}
 	return out
+}
+
+func (w *Window) limit(kind string) Limit {
+	return Limit{Kind: kind, Percent: w.Utilization, PercentPrecise: w.UtilizationPrecise, ResetsAt: w.ResetsAt}
 }
