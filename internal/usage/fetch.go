@@ -113,11 +113,12 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	if err != nil {
 		return nil, err
 	}
-	// A new token, such as one Claude Code just refreshed, starts afresh.
+	// A new token, such as one Claude Code just refreshed, resets the backoff
+	// but not the server's Retry-After, which is for the account.
 	id := tokenID(token)
 	fl, ok := f.readFailure()
 	if ok && fl.Token != id {
-		fl, ok = failure{}, false
+		fl.Until, fl.Count = time.Time{}, 0
 	}
 	if now := time.Now(); ok && (now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)) {
 		return nil, errors.New(fl.Err)

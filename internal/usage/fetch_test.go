@@ -624,3 +624,16 @@ func TestGetNewTokenIgnoresFailure(t *testing.T) {
 		t.Error("failure marker left after success")
 	}
 }
+
+func TestGetNewTokenKeepsRetryAfter(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "600")
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	})
+	f.Get(context.Background(), time.Minute)
+	f.Token = func() (string, error) { return "refreshed", nil }
+	f.Get(context.Background(), time.Minute)
+	if n := calls.Load(); n != 1 {
+		t.Errorf("server called %d times, want 1", n)
+	}
+}
