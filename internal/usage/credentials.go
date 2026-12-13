@@ -1,6 +1,8 @@
 package usage
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -24,23 +27,57 @@ type Credentials struct {
 	SubscriptionType string `json:"subscriptionType"`
 }
 
-func ConfigDir() string {
-	if d := os.Getenv("CLAUDE_CONFIG_DIR"); d != "" {
-		return d
+var (
+	goos         = runtime.GOOS
+	readKeychain = func(service string) ([]byte, error) {
+		return exec.Command("security", "find-generic-password", "-s", service, "-w").Output()
+	}
+)
+
+// ConfigDir returns override, with a leading ~ expanded, or else
+// CLAUDE_CONFIG_DIR, or "" when neither is set and Claude Code uses its
+// default.
+func ConfigDir(override string) string {
+	if override == "" {
+		return os.Getenv("CLAUDE_CONFIG_DIR")
+	}
+	if override == "~" || strings.HasPrefix(override, "~/") {
+		home, _ := os.UserHomeDir()
+		return home + override[1:]
+	}
+	return override
+}
+
+// CredentialsDir is the directory holding .credentials.json for configDir.
+func CredentialsDir(configDir string) string {
+	if configDir != "" {
+		return configDir
 	}
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".claude")
 }
 
-// LoadCredentials reads the login Claude Code stored in configDir, falling
-// back to the Keychain on macOS. It never refreshes the token: that would
-// rotate the refresh token out from under Claude Code.
+// KeychainService is the Keychain item Claude Code keeps its login in. Once
+// CLAUDE_CONFIG_DIR is set, even to the default, Claude Code appends a hash
+// of the value exactly as given, without cleaning the path.
+func KeychainService(configDir string) string {
+	if configDir == "" {
+		return keychainService
+	}
+	sum := sha256.Sum256([]byte(configDir))
+	return keychainService + "-" + hex.EncodeToString(sum[:4])
+}
+
+// LoadCredentials reads the login Claude Code stored for configDir (see
+// ConfigDir), falling back to the Keychain on macOS. It never refreshes the
+// token: that would rotate the refresh token out from under Claude Code.
 func LoadCredentials(configDir string, now time.Time) (Credentials, error) {
-	path := filepath.Join(configDir, ".credentials.json")
+	path := filepath.Join(CredentialsDir(configDir), ".credentials.json")
 	data, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) && runtime.GOOS == "darwin" {
-		data, err = exec.Command("security", "find-generic-password", "-s", keychainService, "-w").Output()
-		path = "the macOS Keychain (" + keychainService + ")"
+	if errors.Is(err, os.ErrNotExist) && goos == "darwin" {
+		service := KeychainService(configDir)
+		data, err = readKeychain(service)
+		path = "the macOS Keychain (" + service + ")"
 	}
 	if err != nil {
 		return Credentials{}, fmt.Errorf("reading %s: %w (log in with `claude` first)", path, err)
