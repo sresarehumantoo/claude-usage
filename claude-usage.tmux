@@ -66,7 +66,7 @@ balanced() {
 }
 
 binary() {
-    local bin src
+    local bin src out
     bin=$(option @claude-usage-bin "")
     if [[ -n "$bin" ]]; then
         printf '%s\n' "$bin"
@@ -76,7 +76,10 @@ binary() {
     if command -v go >/dev/null && [[ -w "$CURRENT_DIR" ]]; then
         for src in "$CURRENT_DIR"/go.mod "$CURRENT_DIR"/*.go "$CURRENT_DIR"/internal/*/*.go; do
             if [[ ! -x "$bin" || "$src" -nt "$bin" ]]; then
-                (cd "$CURRENT_DIR" && go build -o bin/claude-usage .) >/dev/null 2>&1 || true
+                if ! out=$(cd "$CURRENT_DIR" && go build -o bin/claude-usage . 2>&1); then
+                    out=$(printf '%s\n' "$out" | tail -n 1)
+                    tmux display-message "claude-usage: go build failed: $(replace_all "$out" '#' '##')"
+                fi
                 break
             fi
         done
