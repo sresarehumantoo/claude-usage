@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -31,8 +32,8 @@ type Credentials struct {
 
 var (
 	goos         = runtime.GOOS
-	readKeychain = func(service string) ([]byte, error) {
-		out, err := exec.Command("security", "find-generic-password", "-s", service, "-w").Output()
+	readKeychain = func(ctx context.Context, service string) ([]byte, error) {
+		out, err := exec.CommandContext(ctx, "security", "find-generic-password", "-s", service, "-w").Output()
 		return out, keychainError(err)
 	}
 )
@@ -99,7 +100,7 @@ func KeychainService(configDir string) string {
 // LoadCredentials reads the login Claude Code stored for configDir (see
 // ConfigDir), falling back to the Keychain on macOS. It never refreshes the
 // token: that would rotate the refresh token out from under Claude Code.
-func LoadCredentials(configDir string, now time.Time) (Credentials, error) {
+func LoadCredentials(ctx context.Context, configDir string, now time.Time) (Credentials, error) {
 	// Reading a leading ~ relative to the working directory could pick up a
 	// planted login.
 	if homeRelative(configDir) {
@@ -120,7 +121,7 @@ func LoadCredentials(configDir string, now time.Time) (Credentials, error) {
 	}
 	if errors.Is(err, os.ErrNotExist) && goos == "darwin" {
 		service := KeychainService(configDir)
-		data, err = readKeychain(service)
+		data, err = readKeychain(ctx, service)
 		path = "the macOS Keychain (" + service + ")"
 	}
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errNoItem) {

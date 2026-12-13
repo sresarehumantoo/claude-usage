@@ -28,8 +28,9 @@ type Fetcher struct {
 	// CacheFile holds the last response; empty disables caching, and with it
 	// every fetch with a max age.
 	CacheFile string
-	// Token supplies the access token, and is only called on a cache miss.
-	Token func() (string, error)
+	// Token supplies the access token, and is only called on a cache miss. It
+	// should give up when ctx ends, since it may run security on macOS.
+	Token func(context.Context) (string, error)
 	// EnvToken means Token comes from CLAUDE_CODE_OAUTH_TOKEN, which changes
 	// the advice given for 401 and 403 responses.
 	EnvToken bool
@@ -177,7 +178,7 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 		if fl.TokenErr || !refused || now.Before(fl.RetryAfter) || now.Before(fl.Checked.Add(tokenRetry)) {
 			return nil, fl.err()
 		}
-		t, err := f.Token()
+		t, err := f.Token(ctx)
 		if errors.Is(err, ErrNoLogin) {
 			// The refused token's backoff is moot once its login is gone.
 			fl.TokenErr, fl.NoLogin, fl.Err = true, true, stripControl(err.Error())
@@ -193,7 +194,7 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 		token, loaded = t, true
 	}
 	if !loaded {
-		t, err := f.Token()
+		t, err := f.Token(ctx)
 		if err != nil {
 			// This keeps the backoff of an outage going on meanwhile.
 			if maxAge > 0 {

@@ -242,14 +242,14 @@ func newFetcher(configDir string) *usage.Fetcher {
 	f := &usage.Fetcher{URL: usage.DefaultURL, Client: http.DefaultClient}
 	if tok := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" && configDir == "" {
 		f.CacheFile = usage.CacheFile("token:" + tok)
-		f.Token = func() (string, error) { return tok, nil }
+		f.Token = func(context.Context) (string, error) { return tok, nil }
 		f.EnvToken = true
 		return f
 	}
 	dir := usage.ConfigDir(configDir)
 	f.CacheFile = usage.CacheFile(usage.CredentialsDir(dir))
-	f.Token = func() (string, error) {
-		c, err := usage.LoadCredentials(dir, time.Now())
+	f.Token = func(ctx context.Context) (string, error) {
+		c, err := usage.LoadCredentials(ctx, dir, time.Now())
 		return c.AccessToken, err
 	}
 	return f

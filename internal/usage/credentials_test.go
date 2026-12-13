@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -50,7 +51,7 @@ func TestLoadCredentialsFromFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c, err := LoadCredentials(dir, time.Now())
+	c, err := LoadCredentials(context.Background(), dir, time.Now())
 	if err != nil || c.AccessToken != "tok" {
 		t.Fatalf("got %q, %v", c.AccessToken, err)
 	}
@@ -60,7 +61,7 @@ func TestLoadCredentialsMissingFile(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("falls back to the Keychain on macOS")
 	}
-	if _, err := LoadCredentials(t.TempDir(), time.Now()); !errors.Is(err, os.ErrNotExist) || !errors.Is(err, ErrNoLogin) || strings.Contains(err.Error(), "API key") {
+	if _, err := LoadCredentials(context.Background(), t.TempDir(), time.Now()); !errors.Is(err, os.ErrNotExist) || !errors.Is(err, ErrNoLogin) || strings.Contains(err.Error(), "API key") {
 		t.Errorf("err = %v, want not exist and ErrNoLogin without the API key remark", err)
 	}
 }
@@ -83,8 +84,8 @@ func TestLoadCredentialsKeychainErrors(t *testing.T) {
 		{errNoItem, true},
 		{denied, false},
 	} {
-		readKeychain = func(string) ([]byte, error) { return nil, c.err }
-		_, err := LoadCredentials(t.TempDir(), time.Now())
+		readKeychain = func(context.Context, string) ([]byte, error) { return nil, c.err }
+		_, err := LoadCredentials(context.Background(), t.TempDir(), time.Now())
 		if !errors.Is(err, c.err) || errors.Is(err, ErrNoLogin) != c.noLogin {
 			t.Errorf("Keychain error %v: err = %v, want ErrNoLogin %v", c.err, err, c.noLogin)
 		}
@@ -134,7 +135,7 @@ func TestConfigDir(t *testing.T) {
 func TestLoadCredentialsUnexpandedHome(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("USERPROFILE", os.Getenv("HOME"))
-	_, err := LoadCredentials("~/.claude-work", time.Now())
+	_, err := LoadCredentials(context.Background(), "~/.claude-work", time.Now())
 	if err == nil || !strings.Contains(err.Error(), "the shell did not expand") || strings.Contains(err.Error(), "without a home directory") {
 		t.Errorf("err = %v, want one about the unexpanded ~", err)
 	}
@@ -167,18 +168,33 @@ func TestKeychainService(t *testing.T) {
 	}
 }
 
+func TestLoadCredentialsKeychainGivesUpWithContext(t *testing.T) {
+	oldGOOS, oldRead := goos, readKeychain
+	t.Cleanup(func() { goos, readKeychain = oldGOOS, oldRead })
+	goos = "darwin"
+	readKeychain = func(ctx context.Context, _ string) ([]byte, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := LoadCredentials(ctx, t.TempDir(), time.Now()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("got %v, want the deadline", err)
+	}
+}
+
 func TestLoadCredentialsKeychainService(t *testing.T) {
 	oldGOOS, oldRead := goos, readKeychain
 	t.Cleanup(func() { goos, readKeychain = oldGOOS, oldRead })
 	goos = "darwin"
 	var asked string
-	readKeychain = func(service string) ([]byte, error) {
+	readKeychain = func(_ context.Context, service string) ([]byte, error) {
 		asked = service
 		return []byte(`{"claudeAiOauth":{"accessToken":"tok"}}`), nil
 	}
 
 	dir := t.TempDir()
-	c, err := LoadCredentials(dir, time.Now())
+	c, err := LoadCredentials(context.Background(), dir, time.Now())
 	if err != nil || c.AccessToken != "tok" {
 		t.Fatalf("got %q, %v", c.AccessToken, err)
 	}
@@ -189,7 +205,7 @@ func TestLoadCredentialsKeychainService(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	if _, err := LoadCredentials("", time.Now()); err != nil {
+	if _, err := LoadCredentials(context.Background(), "", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if asked != "Claude Code-credentials" {
@@ -200,7 +216,7 @@ func TestLoadCredentialsKeychainService(t *testing.T) {
 func TestLoadCredentialsWithoutHome(t *testing.T) {
 	oldGOOS, oldRead := goos, readKeychain
 	t.Cleanup(func() { goos, readKeychain = oldGOOS, oldRead })
-	readKeychain = func(service string) ([]byte, error) {
+	readKeychain = func(_ context.Context, service string) ([]byte, error) {
 		return []byte(`{"claudeAiOauth":{"accessToken":"tok"}}`), nil
 	}
 	t.Setenv("HOME", "")
@@ -227,17 +243,17 @@ func TestLoadCredentialsWithoutHome(t *testing.T) {
 	}
 	for _, g := range []string{"linux", "darwin"} {
 		goos = g
-		if c, err := LoadCredentials(ConfigDir("~/.claude-work"), time.Now()); err == nil || !strings.Contains(err.Error(), "cannot expand") {
+		if c, err := LoadCredentials(context.Background(), ConfigDir("~/.claude-work"), time.Now()); err == nil || !strings.Contains(err.Error(), "cannot expand") {
 			t.Errorf("%s: got %q, %v; want an error, not the login under the working directory", g, c.AccessToken, err)
 		}
 	}
 
 	goos = "linux"
-	if c, err := LoadCredentials("", time.Now()); !errors.Is(err, errNoHome) {
+	if c, err := LoadCredentials(context.Background(), "", time.Now()); !errors.Is(err, errNoHome) {
 		t.Errorf("got %q, %v; want errNoHome, not the login in the working directory", c.AccessToken, err)
 	}
 	goos = "darwin"
-	if c, err := LoadCredentials("", time.Now()); err != nil || c.AccessToken != "tok" {
+	if c, err := LoadCredentials(context.Background(), "", time.Now()); err != nil || c.AccessToken != "tok" {
 		t.Errorf("got %q, %v; want the default Keychain item", c.AccessToken, err)
 	}
 }
