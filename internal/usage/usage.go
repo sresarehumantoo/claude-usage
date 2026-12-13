@@ -202,6 +202,12 @@ func (l Limit) Value() float64 {
 	return l.Percent
 }
 
+// Expired reports whether the limit has reset since it was reported, so that
+// its percentage is no longer known.
+func (l Limit) Expired(now time.Time) bool {
+	return l.ResetsAt != nil && !l.ResetsAt.After(now)
+}
+
 func (l Limit) ScopeName() string {
 	if l.Scope != nil && l.Scope.Model != nil {
 		return l.Scope.Model.DisplayName

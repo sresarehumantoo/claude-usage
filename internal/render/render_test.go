@@ -225,8 +225,26 @@ func TestTerminalWidth(t *testing.T) {
 func TestTerminalResetInThePast(t *testing.T) {
 	var buf bytes.Buffer
 	Terminal(&buf, parse(t, `{"limits":[{"kind":"session","percent":100,"resets_at":"2026-12-08T17:00:00Z"}]}`), Thresholds{50, 80}, false, 0, now)
-	if !strings.HasSuffix(buf.String(), "  resets now (17:00)\n") {
-		t.Errorf("got %q", buf.String())
+	want := "Session (5h)  " + strings.Repeat("░", 30) + "      ?  resets now (17:00)\n"
+	if !strings.HasSuffix(buf.String(), want) {
+		t.Errorf("got  %q\nwant %q, without the old percent", buf.String(), want)
+	}
+}
+
+func TestTmuxResetInThePast(t *testing.T) {
+	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
+	u := parse(t, `{"limits":[
+		{"kind":"session","percent":85,"resets_at":"2026-12-08T17:00:00Z"},
+		{"kind":"weekly_all","percent":60,"resets_at":"2026-12-15T17:00:00Z"},
+		{"kind":"weekly_scoped","percent":90,"resets_at":"2026-12-08T17:00:00Z","scope":{"model":{"display_name":"Fable"}}}
+	]}`)
+	for scoped, want := range map[Scoped]string{
+		ScopedWarn:   "#[fg=d]5h ? #[fg=d]· #[fg=d]wk #[fg=y]60%#[fg=default]",
+		ScopedAlways: "#[fg=d]5h ? #[fg=d]· #[fg=d]wk #[fg=y]60% #[fg=d]· #[fg=d]fable ?#[fg=default]",
+	} {
+		if got := Tmux(u, Thresholds{50, 80}, c, scoped, false, now); got != want {
+			t.Errorf("%s: got  %q\nwant %q", scoped, got, want)
+		}
 	}
 }
 
