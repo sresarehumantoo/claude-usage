@@ -42,10 +42,10 @@ func Label(l usage.Limit) string {
 }
 
 func Remaining(d time.Duration) string {
+	d = d.Round(time.Minute)
 	if d <= 0 {
 		return "now"
 	}
-	d = d.Round(time.Minute)
 	days := int(d.Hours()) / 24
 	hours := int(d.Hours()) % 24
 	mins := int(d.Minutes()) % 60
@@ -118,7 +118,11 @@ func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, now time.T
 			if local.Sub(now) > 24*time.Hour {
 				when = local.Format("Mon 2 Jan 15:04")
 			}
-			line += paint("2", fmt.Sprintf("  resets in %s (%s)", Remaining(l.ResetsAt.Sub(now)), when))
+			in := Remaining(l.ResetsAt.Sub(now))
+			if in != "now" {
+				in = "in " + in
+			}
+			line += paint("2", fmt.Sprintf("  resets %s (%s)", in, when))
 		}
 		fmt.Fprintln(w, line)
 	}

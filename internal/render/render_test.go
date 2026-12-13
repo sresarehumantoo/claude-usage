@@ -33,6 +33,8 @@ func TestRemaining(t *testing.T) {
 	}{
 		{-time.Minute, "now"},
 		{0, "now"},
+		{29 * time.Second, "now"},
+		{30 * time.Second, "1m"},
 		{90 * time.Second, "2m"},
 		{59 * time.Minute, "59m"},
 		{4*time.Hour + 5*time.Minute, "4h05m"},
@@ -102,6 +104,14 @@ func TestTerminal(t *testing.T) {
 	}
 	if n := strings.Count(lines[0], "█"); n != 8 {
 		t.Errorf("session bar has %d filled cells, want 8", n)
+	}
+}
+
+func TestTerminalResetInThePast(t *testing.T) {
+	var buf bytes.Buffer
+	Terminal(&buf, parse(t, `{"limits":[{"kind":"session","percent":100,"resets_at":"2026-12-08T17:00:00Z"}]}`), Thresholds{50, 80}, false, now)
+	if !strings.HasSuffix(buf.String(), "  resets now (17:00)\n") {
+		t.Errorf("got %q", buf.String())
 	}
 }
 
