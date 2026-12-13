@@ -31,6 +31,8 @@ Release archives carry a GitHub build provenance attestation. To check that an a
 gh attestation verify claude-usage_<version>_linux_amd64.tar.gz --repo sresarehumantoo/claude-usage
 ```
 
+The version in archive names has no leading `v`: the archive for `v1.2.0` is `claude-usage_1.2.0_linux_amd64.tar.gz`.
+
 ## Usage
 
 ```sh
