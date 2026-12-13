@@ -116,7 +116,7 @@ func TestRunWithoutCacheDirDoesNotFetchWithMaxAge(t *testing.T) {
 	out.Reset()
 	errOut.Reset()
 	code := run([]string{"--max-age", "1m"}, &out, &errOut)
-	if msg := errOut.String(); code != 1 || strings.Count(msg, "claude-usage:") != 1 || !strings.Contains(msg, "without a cache") || strings.Contains(msg, "proxyconnect") {
+	if msg := errOut.String(); code != 1 || strings.Count(msg, "claude-usage:") != 1 || !strings.Contains(msg, "set HOME or XDG_CACHE_HOME") || !strings.Contains(msg, "run without --max-age") || strings.Contains(msg, "proxyconnect") {
 		t.Errorf("--max-age 1m: exit %d, stderr %q; want 1, one error and no request", code, msg)
 	}
 }

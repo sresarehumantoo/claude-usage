@@ -79,11 +79,11 @@ func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 	// The cache is what throttles runs with a max age, such as every tmux
 	// client on every redraw, so without it they don't call the API at all.
 	if g.root == nil && maxAge > 0 {
-		reason := cacheErr
+		reason, hint := cacheErr, "make it a directory only you can write to"
 		if reason == nil {
-			reason = errNoCacheDir
+			reason, hint = errNoCacheDir, "set HOME or XDG_CACHE_HOME (LocalAppData on Windows)"
 		}
-		return Snapshot{CacheErr: cacheErr}, cleanError{fmt.Errorf("not calling the usage API without a cache to throttle it: %w", reason)}
+		return Snapshot{CacheErr: cacheErr}, cleanError{fmt.Errorf("not calling the usage API without a cache to throttle it: %w; %s, or run without --max-age", reason, hint)}
 	}
 	snap, err := g.get(ctx, maxAge)
 	snap.CacheErr = cacheErr
