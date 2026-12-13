@@ -134,6 +134,10 @@ func TestTmuxScoped(t *testing.T) {
 		{"no reset time or name", body(wk, `{"kind":"weekly_scoped","percent":7}`), ScopedAlways,
 			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]scoped #[fg=g]7%"},
 		{"scoped only", body(scopedLimit("Fable", "60", "")), ScopedWarn, "#[fg=d]fable #[fg=y]60%"},
+		{"tmux syntax in name", body(scopedLimit("#(touch /tmp/x)#[fg=red]Opus", "12", "")), ScopedAlways,
+			"#[fg=d]touch-tmpxfgredopus #[fg=g]12%"},
+		{"name with nothing safe", body(scopedLimit("#[]#()", "12", "")), ScopedAlways, "#[fg=d]scoped #[fg=g]12%"},
+		{"name with spaces", body(scopedLimit("Claude Opus 4.5", "12", "")), ScopedAlways, "#[fg=d]claude-opus-45 #[fg=g]12%"},
 	}
 	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
 	for _, tt := range tests {

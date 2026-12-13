@@ -68,6 +68,20 @@ func Remaining(d time.Duration) string {
 	return fmt.Sprintf("%dm", mins)
 }
 
+// scopeLabel keeps only [a-z0-9-] because tmux interprets #[...] and #(...)
+// in the segment, and the name comes from a cache file others could edit.
+func scopeLabel(name string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-':
+			return r
+		case r == ' ':
+			return '-'
+		}
+		return -1
+	}, strings.ToLower(name))
+}
+
 func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool, now time.Time) string {
 	var parts []string
 	for _, l := range u.AllLimits() {
@@ -82,7 +96,7 @@ func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool
 			if scoped != ScopedAlways && (scoped != ScopedWarn || th.Level(p) == 0) {
 				continue
 			}
-			s = strings.ToLower(l.ScopeName())
+			s = scopeLabel(l.ScopeName())
 			if s == "" {
 				s = "scoped"
 			}
