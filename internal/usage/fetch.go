@@ -40,14 +40,17 @@ type Snapshot struct {
 	CacheErr error
 }
 
-// CacheFile is a per-account cache path under the user cache directory, so
-// two logins never see each other's numbers.
-func CacheFile(account string) string {
+// CacheFile is the cache path under the user cache directory for key, a
+// config directory or "token:" followed by the token. The cache follows the
+// directory, not the login in it, so after switching accounts in one directory
+// the previous account's numbers can still be shown. It returns "", which
+// turns caching off, when there is no user cache directory.
+func CacheFile(key string) string {
 	dir, err := os.UserCacheDir()
 	if err != nil || !filepath.IsAbs(dir) {
 		return ""
 	}
-	sum := sha256.Sum256([]byte(account))
+	sum := sha256.Sum256([]byte(key))
 	return filepath.Join(dir, "claude-usage", "usage-"+hex.EncodeToString(sum[:6])+".json")
 }
 
