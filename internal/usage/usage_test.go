@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -196,6 +197,44 @@ func TestParseExtraUsage(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestParseStripsControlCharacters(t *testing.T) {
+	tests := []struct {
+		name      string
+		kind      string
+		display   string
+		wantKind  string
+		wantScope string
+	}{
+		{"OSC 52 in display_name", `weekly_scoped`, `\u001b]52;c;aGk=\u0007Fable`, "weekly_scoped", "]52;c;aGk=Fable"},
+		{"C1 CSI, OSC, ST and DEL", `odd\u009b31m\u007f`, `\u009d0;title\u009cFable`, "odd31m", "0;titleFable"},
+		{"newlines and NUL", `a\nb\u0000c`, `Fa\r\tble`, "abc", "Fable"},
+		{"long strings are capped", strings.Repeat("k", 100), strings.Repeat("é", 100), strings.Repeat("k", 64), strings.Repeat("é", 64)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := `{"limits":[{"kind":"` + tt.kind + `","percent":5,"scope":{"model":{"display_name":"` + tt.display + `"}}}]}`
+			u, err := Parse([]byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := u.AllLimits()[0]
+			if l.Kind != tt.wantKind || l.ScopeName() != tt.wantScope {
+				t.Errorf("got {%q %q}, want {%q %q}", l.Kind, l.ScopeName(), tt.wantKind, tt.wantScope)
+			}
+		})
+	}
+}
+
+func TestParseSkipsKindThatIsOnlyControlCharacters(t *testing.T) {
+	u, err := Parse([]byte(`{"limits":[{"kind":"\u001b\u009b","percent":5},{"kind":"session","percent":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := u.AllLimits(); len(got) != 1 || got[0].Kind != KindSession {
+		t.Errorf("got %+v, want only the session limit", got)
+	}
+}
 
 func TestWindowPrefersUtilizationPrecise(t *testing.T) {
 	tests := []struct {

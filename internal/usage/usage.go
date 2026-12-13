@@ -7,7 +7,9 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 )
 
 const (
@@ -88,7 +90,7 @@ func parseLimit(raw json.RawMessage) (Limit, bool) {
 		return Limit{}, false
 	}
 	l := Limit{
-		Kind:           text(m["kind"]),
+		Kind:           clean(text(m["kind"])),
 		PercentPrecise: number(m["percent_precise"]),
 		ResetsAt:       timestamp(m["resets_at"]),
 		IsActive:       flag(m["is_active"]),
@@ -102,6 +104,9 @@ func parseLimit(raw json.RawMessage) (Limit, bool) {
 	}
 	if json.Unmarshal(m["scope"], &l.Scope) != nil {
 		l.Scope = nil
+	}
+	if l.Scope != nil && l.Scope.Model != nil {
+		l.Scope.Model.DisplayName = clean(l.Scope.Model.DisplayName)
 	}
 	return l, true
 }
@@ -128,6 +133,23 @@ func parseExtraUsage(raw json.RawMessage) *ExtraUsage {
 		return nil
 	}
 	return &ExtraUsage{IsEnabled: flag(m["is_enabled"]), Utilization: number(m["utilization"])}
+}
+
+const maxLabel = 64
+
+// clean makes a string from the API or the cache safe to print: control
+// characters would let it inject terminal escape sequences.
+func clean(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+	if r := []rune(s); len(r) > maxLabel {
+		s = string(r[:maxLabel])
+	}
+	return s
 }
 
 func text(raw json.RawMessage) string {
