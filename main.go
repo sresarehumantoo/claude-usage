@@ -110,7 +110,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func newFetcher(configDir string) *usage.Fetcher {
 	f := &usage.Fetcher{URL: usage.DefaultURL, Client: http.DefaultClient}
-	if tok := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" {
+	if tok := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" && configDir == "" {
 		f.CacheFile = usage.CacheFile("token:" + tok)
 		f.Token = func() (string, error) { return tok, nil }
 		return f

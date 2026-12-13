@@ -77,9 +77,12 @@ func TestNewFetcherCachePerConfigDir(t *testing.T) {
 	}
 }
 
-func TestNewFetcherTokenBeatsConfigDir(t *testing.T) {
+func TestNewFetcherConfigDirBeatsToken(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "tok")
-	if got, want := newFetcher("/some/dir").CacheFile, usage.CacheFile("token:tok"); got != want {
+	if got, want := newFetcher("/some/dir").CacheFile, usage.CacheFile("/some/dir"); got != want {
+		t.Errorf("CacheFile = %q, want %q", got, want)
+	}
+	if got, want := newFetcher("").CacheFile, usage.CacheFile("token:tok"); got != want {
 		t.Errorf("CacheFile = %q, want %q", got, want)
 	}
 }
