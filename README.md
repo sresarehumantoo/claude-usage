@@ -36,7 +36,7 @@ claude-usage --tmux    # the status-bar line
 | `--ok-color`, `--warn-color`, `--crit-color`, `--dim-color` | `green`, `yellow`, `red`, `colour244` | tmux colors for `--tmux` |
 | `--version` | | print the version |
 
-Color in the terminal follows `NO_COLOR` and is off when output is not a terminal.
+Color in the terminal follows `NO_COLOR` and is off when output is not a terminal. Lines fit the terminal width (or `COLUMNS` when output is not a terminal): the bars shrink first, then the reset dates are left out. `claude-usage --help` also lists the environment variables and exit codes: 0 when usage was shown, even from the cache after a failed fetch; 1 when there is nothing to show; 2 for invalid flags.
 
 ### Credentials
 
@@ -48,7 +48,7 @@ In order, it uses:
 
 It never refreshes the token itself, because that would rotate the refresh token and log Claude Code out. If the token has expired, start `claude` once. API key logins have no plan limits, so there is nothing to show.
 
-Responses are cached per account in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS). When a fetch fails, the last cached response is shown and marked as stale.
+Responses are cached per account in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS). When a fetch fails, the last cached response is shown, and a note on stderr gives its age and the error. With `--json` that note is the only sign of stale data: stdout is still the cached response and the exit code is 0.
 
 ## tmux plugin
 
@@ -81,6 +81,18 @@ The plugin uses `bin/claude-usage` in the plugin directory, building or rebuildi
 | `@claude-usage-bin` | | use this binary instead |
 
 Option values must not contain `'`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in.
+
+## Troubleshooting
+
+**The tmux segment is empty.** The segment only shows while the active pane's command matches `@claude-usage-match`. With Claude Code running in the active pane, check what tmux sees with `tmux display -p '#{pane_current_command}'` (from another terminal, or as `display '#{pane_current_command}'` at the tmux command prompt). npm installs usually show `node`, so set `@claude-usage-match` to `^(claude|node)$`. If the command matches, run `claude-usage` in a terminal to see the error.
+
+**Access token expired, or 401 Unauthorized.** The token is expired or was revoked. Start `claude` once so it refreshes the login; claude-usage never refreshes it itself. With `CLAUDE_CODE_OAUTH_TOKEN`, replace the token instead.
+
+**403 Forbidden.** The token was refused for usage data. With `CLAUDE_CODE_OAUTH_TOKEN` this may mean that token cannot read usage at all; unset it to use Claude Code's own login.
+
+**429 Too Many Requests.** The usage API is rate limiting you. The message says when to retry, from the API's `Retry-After` or claude-usage's own backoff, and cached data is shown meanwhile.
+
+**No plan limits reported.** The API answered but listed no limits for this login, so there is nothing to draw.
 
 ## Development
 
