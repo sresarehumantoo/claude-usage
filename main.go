@@ -47,23 +47,31 @@ The token is never refreshed here; if it has expired, start claude once.
 Environment:
   CLAUDE_CODE_OAUTH_TOKEN  access token to use instead of Claude Code's login
   CLAUDE_CONFIG_DIR        Claude Code's config directory (default ~/.claude)
-  NO_COLOR                 turn off color in the terminal
+  NO_COLOR                 turn off color in the terminal and --line
   COLUMNS                  width to fit when output is not a terminal
 
 Exit status:
   0  usage shown, possibly from the cache after a failed fetch (the error
-     goes to stderr); with --tmux, also when there is nothing to show
+     goes to stderr); with --tmux or --line, also when there is nothing
+     to show
   1  nothing to show: no login, the fetch failed with nothing cached, or
      the response could not be read
   2  invalid flags
 `
 
 func run(args []string, stdout, stderr io.Writer) int {
+	// --refresh is internal: --line starts claude-usage with
+	// it to update the cache in the background.
+	refresh := len(args) > 0 && args[0] == "--refresh"
+	if refresh {
+		args = args[1:]
+	}
 	fs := flag.NewFlagSet("claude-usage", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print the raw API response")
 	tmux := fs.Bool("tmux", false, "print a compact line with tmux styles for status-right")
-	maxAge := fs.Duration("max-age", 0, "reuse a cached response younger than this (default 0, or 5m with --tmux, which uses at least 1m)")
+	line := fs.Bool("line", false, "print a compact line for prompts and status bars, without waiting for the API")
+	maxAge := fs.Duration("max-age", 0, "reuse a cached response younger than this (default 0, or 5m with --tmux or --line; --tmux uses at least 1m)")
 	warnAt := fs.Float64("warn", 50, "percent at which a limit shows as warning")
 	critAt := fs.Float64("crit", 80, "percent at which a limit shows as critical")
 	okColor := fs.String("ok-color", "green", "tmux color below --warn")
@@ -71,7 +79,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	critColor := fs.String("crit-color", "red", "tmux color from --crit")
 	dimColor := fs.String("dim-color", "colour244", "tmux color for labels and reset times")
 	scoped := render.ScopedOff
-	fs.Func("scoped", "`mode` for per-model weekly limits in --tmux: off, warn (from --warn) or always (default off)", func(s string) error {
+	fs.Func("scoped", "`mode` for per-model weekly limits in --tmux and --line: off, warn (from --warn) or always (default off)", func(s string) error {
 		switch m := render.Scoped(s); m {
 		case render.ScopedOff, render.ScopedWarn, render.ScopedAlways:
 			scoped = m
@@ -103,7 +111,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	maxAgeSet := false
 	fs.Visit(func(fl *flag.Flag) { maxAgeSet = maxAgeSet || fl.Name == "max-age" })
-	if *tmux && !maxAgeSet {
+	if (*tmux || *line) && !maxAgeSet {
 		*maxAge = 5 * time.Minute
 	}
 	// Every tmux client runs this on every redraw, so without a floor they
@@ -111,8 +119,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *tmux {
 		*maxAge = max(*maxAge, time.Minute)
 	}
+	th := render.Thresholds{Warn: *warnAt, Crit: *critAt}
 
 	f := newFetcher(*configDir)
+	if refresh {
+		defer os.Remove(refreshMarker(f))
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = f.Get(ctx, *maxAge)
+		return 0
+	}
+	if *line {
+		printLine(stdout, f, *maxAge, *configDir, th, scoped)
+		return 0
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	snap, err := f.Get(ctx, *maxAge)
@@ -155,7 +175,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 1
 	}
-	th := render.Thresholds{Warn: *warnAt, Crit: *critAt}
 	now := time.Now()
 
 	if *tmux {
@@ -168,6 +187,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "\nShowing %s\n", staleNote(snap, err, now))
 	}
 	return 0
+}
+
+// printLine never waits for the API: it shows what the cache has and leaves
+// refreshing it to a background process.
+func printLine(stdout io.Writer, f *usage.Fetcher, maxAge time.Duration, configDir string, th render.Thresholds, scoped render.Scoped) {
+	snap, err := f.Cached(maxAge)
+	if err != nil || snap.Stale {
+		refreshInBackground(f, maxAge, configDir)
+	}
+	if err != nil {
+		return
+	}
+	u, err := usage.Parse(snap.Body)
+	if err != nil {
+		return
+	}
+	if s := render.Line(u, th, scoped, snap.Stale, os.Getenv("NO_COLOR") == "", 0, time.Now()); s != "" {
+		fmt.Fprintln(stdout, s)
+	}
 }
 
 func staleNote(snap usage.Snapshot, err error, now time.Time) string {
