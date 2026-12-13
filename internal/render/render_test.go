@@ -275,3 +275,72 @@ func TestTerminalRoundsDown(t *testing.T) {
 		}
 	}
 }
+
+func TestLine(t *testing.T) {
+	th := Thresholds{50, 80}
+	tests := []struct {
+		name   string
+		body   string
+		scoped Scoped
+		stale  bool
+		want   string
+	}{
+		{"off", sample, ScopedOff, false, "5h 27% 4h10m · wk 3%"},
+		{"scoped warn", sample, ScopedWarn, false, "5h 27% 4h10m · wk 3% · fable 90%"},
+		{"stale", sample, ScopedOff, true, "5h 27% 4h10m · wk 3% ?"},
+		{"empty", `{"limits":[]}`, ScopedOff, true, ""},
+		{"only hidden scoped", `{"limits":[{"kind":"weekly_scoped","percent":10}]}`, ScopedWarn, false, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := Line(parse(t, tt.body), th, tt.scoped, tt.stale, false, 0, now); got != tt.want {
+				t.Errorf("got  %q\nwant %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestLineColors(t *testing.T) {
+	u := parse(t, `{"limits":[{"kind":"session","percent":85},{"kind":"weekly_all","percent":60,"percent_precise":49.9}]}`)
+	got := Line(u, Thresholds{50, 80}, ScopedOff, true, true, 0, now)
+	want := "\x1b[2m5h\x1b[0m \x1b[31m85%\x1b[0m \x1b[2m·\x1b[0m \x1b[2mwk\x1b[0m \x1b[32m49%\x1b[0m \x1b[2m?\x1b[0m"
+	if got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	if got := Line(u, Thresholds{40, 90}, ScopedOff, false, true, 0, now); !strings.Contains(got, "\x1b[33m85%") || !strings.Contains(got, "\x1b[33m49%") {
+		t.Errorf("--warn 40 --crit 90: %q", got)
+	}
+}
+
+func TestLineWidth(t *testing.T) {
+	u := parse(t, sample)
+	for cols, want := range map[int]string{
+		0:  "5h 27% 4h10m · wk 3% · fable 90% ?",
+		34: "5h 27% 4h10m · wk 3% · fable 90% ?",
+		33: "5h 27% · wk 3% · fable 90% ?",
+		28: "5h 27% · wk 3% · fable 90% ?",
+		27: "5h 27% · wk 3% ?",
+		16: "5h 27% · wk 3% ?",
+		15: "5h 27% ?",
+		7:  "",
+	} {
+		if got := Line(u, Thresholds{50, 80}, ScopedAlways, true, false, cols, now); got != want {
+			t.Errorf("%d columns: got %q, want %q", cols, got, want)
+		}
+		if got := Line(u, Thresholds{50, 80}, ScopedAlways, true, true, cols, now); stripANSI(got) != want {
+			t.Errorf("%d columns with color: got %q, want %q", cols, got, want)
+		}
+	}
+}
+
+func stripANSI(s string) string {
+	var b strings.Builder
+	for {
+		i := strings.Index(s, "\x1b[")
+		if i < 0 {
+			return b.String() + s
+		}
+		b.WriteString(s[:i])
+		s = s[i+strings.IndexByte(s[i:], 'm')+1:]
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sresarehumantoo/claude-usage/internal/usage"
 )
@@ -27,7 +28,7 @@ type TmuxColors struct {
 	Dim    string
 }
 
-// Scoped selects which per-model weekly limits Tmux shows.
+// Scoped selects which per-model weekly limits Tmux and Line show.
 type Scoped string
 
 const (
@@ -91,44 +92,69 @@ func scopeLabel(name string) string {
 	return strings.Join(kept, "-")
 }
 
-func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool, now time.Time) string {
-	var parts []string
+type part struct {
+	label   string
+	value   float64
+	expired bool
+	reset   string
+}
+
+// parts returns the limits Tmux and Line show: the session with its reset
+// time, the weekly limit, and the per-model limits scoped asks for.
+func parts(u *usage.Usage, th Thresholds, scoped Scoped, now time.Time) []part {
+	var out []part
 	for _, l := range u.AllLimits() {
-		p := l.Value()
-		expired := l.Expired(now)
-		var s string
+		p := part{value: l.Value(), expired: l.Expired(now)}
 		switch l.Kind {
 		case usage.KindSession:
-			s = "5h"
+			p.label = "5h"
+			if l.ResetsAt != nil {
+				p.reset = Remaining(l.ResetsAt.Sub(now))
+			}
 		case usage.KindWeeklyAll:
-			s = "wk"
+			p.label = "wk"
 		case usage.KindWeeklyScoped:
-			if scoped != ScopedAlways && (scoped != ScopedWarn || expired || th.Level(p) == 0) {
+			if scoped != ScopedAlways && (scoped != ScopedWarn || p.expired || th.Level(p.value) == 0) {
 				continue
 			}
-			s = scopeLabel(l.ScopeName())
-			if s == "" {
-				s = "scoped"
+			p.label = scopeLabel(l.ScopeName())
+			if p.label == "" {
+				p.label = "scoped"
 			}
 		default:
 			continue
 		}
-		if expired {
-			parts = append(parts, fmt.Sprintf("#[fg=%s]%s ?", c.Dim, s))
+		if p.expired {
+			p.reset = ""
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// percent rounds down, which keeps the shown number below a threshold until
+// the color says it has been reached.
+func (p part) percent() string {
+	return fmt.Sprintf("%.0f%%", math.Floor(p.value))
+}
+
+func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool, now time.Time) string {
+	var segs []string
+	for _, p := range parts(u, th, scoped, now) {
+		if p.expired {
+			segs = append(segs, fmt.Sprintf("#[fg=%s]%s ?", c.Dim, p.label))
 			continue
 		}
-		// Rounding down keeps the shown number below a threshold until the
-		// color says it has been reached.
-		s = fmt.Sprintf("#[fg=%s]%s #[fg=%s]%.0f%%", c.Dim, s, c.Levels[th.Level(p)], math.Floor(p))
-		if l.Kind == usage.KindSession && l.ResetsAt != nil {
-			s += fmt.Sprintf(" #[fg=%s]%s", c.Dim, Remaining(l.ResetsAt.Sub(now)))
+		s := fmt.Sprintf("#[fg=%s]%s #[fg=%s]%s", c.Dim, p.label, c.Levels[th.Level(p.value)], p.percent())
+		if p.reset != "" {
+			s += fmt.Sprintf(" #[fg=%s]%s", c.Dim, p.reset)
 		}
-		parts = append(parts, s)
+		segs = append(segs, s)
 	}
-	if len(parts) == 0 {
+	if len(segs) == 0 {
 		return ""
 	}
-	line := strings.Join(parts, fmt.Sprintf(" #[fg=%s]· ", c.Dim))
+	line := strings.Join(segs, fmt.Sprintf(" #[fg=%s]· ", c.Dim))
 	if stale {
 		line += fmt.Sprintf(" #[fg=%s]?", c.Dim)
 	}
@@ -137,17 +163,55 @@ func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool
 	return line + "#[fg=default]"
 }
 
+var levelCodes = [3]string{"32", "33", "31"}
+
+func paint(color bool, code, s string) string {
+	if !color {
+		return s
+	}
+	return "\x1b[" + code + "m" + s + "\x1b[0m"
+}
+
+// Line is Tmux as plain text, or with ANSI colors. With cols > 0 it leaves
+// out the session reset time, then limits from the end, until the line fits.
+func Line(u *usage.Usage, th Thresholds, scoped Scoped, stale, color bool, cols int, now time.Time) string {
+	ps := parts(u, th, scoped, now)
+	format := func(color bool) string {
+		if len(ps) == 0 {
+			return ""
+		}
+		segs := make([]string, len(ps))
+		for i, p := range ps {
+			if p.expired {
+				segs[i] = paint(color, "2", p.label+" ?")
+				continue
+			}
+			segs[i] = paint(color, "2", p.label) + " " + paint(color, levelCodes[th.Level(p.value)], p.percent())
+			if p.reset != "" {
+				segs[i] += " " + paint(color, "2", p.reset)
+			}
+		}
+		line := strings.Join(segs, " "+paint(color, "2", "·")+" ")
+		if stale {
+			line += " " + paint(color, "2", "?")
+		}
+		return line
+	}
+	fits := func() bool { return cols <= 0 || utf8.RuneCountInString(format(false)) <= cols }
+	if !fits() {
+		for i := range ps {
+			ps[i].reset = ""
+		}
+	}
+	for len(ps) > 0 && !fits() {
+		ps = ps[:len(ps)-1]
+	}
+	return format(color)
+}
+
 // Terminal fits lines into cols columns by shortening the bars, then leaving
 // out the reset dates, then the bars; cols <= 0 means no limit.
 func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, cols int, now time.Time) {
-	paint := func(code, s string) string {
-		if !color {
-			return s
-		}
-		return "\x1b[" + code + "m" + s + "\x1b[0m"
-	}
-	levelCodes := [3]string{"32", "33", "31"}
-
 	limits := u.AllLimits()
 	if len(limits) == 0 {
 		fmt.Fprintln(w, "No plan limits reported")
@@ -203,11 +267,11 @@ func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, cols int, 
 		line := fmt.Sprintf("%-*s  ", width, Label(l))
 		if bar > 0 {
 			filled := int(min(max(p, 0), 100)/100*float64(bar) + 0.5)
-			line += paint(code, strings.Repeat("█", filled)) + paint("2", strings.Repeat("░", bar-filled)) + " "
+			line += paint(color, code, strings.Repeat("█", filled)) + paint(color, "2", strings.Repeat("░", bar-filled)) + " "
 		}
-		line += paint(code, percent)
+		line += paint(color, code, percent)
 		if resets[i] != "" {
-			line += paint("2", resets[i]+dates[i])
+			line += paint(color, "2", resets[i]+dates[i])
 		}
 		fmt.Fprintln(w, line)
 	}
