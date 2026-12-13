@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -620,7 +619,6 @@ func TestRunStatusLineSkipsCacheWhenStdinHasEverything(t *testing.T) {
 }
 
 func TestRunStatusLineFitsColumns(t *testing.T) {
-	t.Setenv("NO_COLOR", "")
 	writeCache(t, lineCache, 0)
 	for cols, want := range map[string]string{
 		"":    "5h 23% 4h10m · wk 41% · fable 62%",
@@ -638,22 +636,21 @@ func TestRunStatusLineFitsColumns(t *testing.T) {
 		"abc": "5h 23% 4h10m · wk 41% · fable 62%",
 	} {
 		t.Setenv("COLUMNS", cols)
-		setStdin(t, statusLineJSON(true))
-		var out, errOut bytes.Buffer
-		if code := run([]string{"--statusline", "--scoped", "always"}, &out, &errOut); code != 0 {
-			t.Fatalf("exit %d", code)
-		}
-		if want == "" && out.Len() != 0 {
-			t.Errorf("COLUMNS=%s: got %q, want nothing", cols, out.String())
-		}
-		got := strings.TrimSuffix(out.String(), "\n")
-		if plain := ansiRE.ReplaceAllString(got, ""); plain != want {
-			t.Errorf("COLUMNS=%s: got %q, want %q", cols, plain, want)
-		}
-		if want != "" && !strings.Contains(got, "\x1b[") {
-			t.Errorf("COLUMNS=%s: no color in %q", cols, got)
+		for _, noColor := range []string{"1", ""} {
+			t.Setenv("NO_COLOR", noColor)
+			setStdin(t, statusLineJSON(true))
+			var out, errOut bytes.Buffer
+			if code := run([]string{"--statusline", "--scoped", "always"}, &out, &errOut); code != 0 {
+				t.Fatalf("exit %d", code)
+			}
+			switch {
+			case want == "" && out.Len() != 0:
+				t.Errorf("COLUMNS=%s: got %q, want nothing", cols, out.String())
+			case noColor != "" && want != "" && out.String() != want+"\n":
+				t.Errorf("COLUMNS=%s: got %q, want %q", cols, out.String(), want)
+			case noColor == "" && want != "" && !strings.Contains(out.String(), "\x1b["):
+				t.Errorf("COLUMNS=%s: no color in %q", cols, out.String())
+			}
 		}
 	}
 }
-
-var ansiRE = regexp.MustCompile("\x1b\\[[0-9;]*m")
