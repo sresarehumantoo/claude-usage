@@ -1,6 +1,6 @@
 # claude-usage
 
-Shows your Claude subscription usage (the 5-hour session limit, the weekly limit and any per-model weekly limits) in the terminal, and in the tmux status bar while the active pane is running Claude Code.
+Shows your Claude subscription usage (the 5-hour session limit, the weekly limit and any per-model weekly limits) in the terminal, in the tmux status bar while the active pane is running Claude Code, and in Claude Code's own status line or a shell prompt.
 
 ```
 Session (5h)  ████████░░░░░░░░░░░░░░░░░░░░░░  27.1%  resets in 4h11m (17:10)
@@ -36,17 +36,19 @@ The version in archive names has no leading `v`: the archive for `v1.2.0` is `cl
 ## Usage
 
 ```sh
-claude-usage           # bars for every limit
-claude-usage --json    # the raw API response
-claude-usage --tmux    # the status-bar line
+claude-usage               # bars for every limit
+claude-usage --json        # the raw API response
+claude-usage --tmux        # the status-bar line
+claude-usage --line        # a line for prompts and status bars
+claude-usage --statusline  # the same for Claude Code's statusLine
 ```
 
 | Flag | Default | |
 | --- | --- | --- |
-| `--max-age` | `0`, or `5m` with `--tmux` | reuse a cached response younger than this; at least `1m` with `--tmux` |
+| `--max-age` | `0`, or `5m` with `--tmux`, `--line` or `--statusline` | reuse a cached response younger than this; at least `1m` with `--tmux` |
 | `--warn` / `--crit` | `50` / `80` | percent at which a limit turns yellow / red |
 | `--ok-color`, `--warn-color`, `--crit-color`, `--dim-color` | `green`, `yellow`, `red`, `colour244` | tmux colors for `--tmux` |
-| `--scoped` | `off` | per-model weekly limits in `--tmux`: `off`, `warn` (only from `--warn`) or `always` |
+| `--scoped` | `off` | per-model weekly limits in `--tmux`, `--line` and `--statusline`: `off`, `warn` (only from `--warn`) or `always` |
 | `--config-dir` | `$CLAUDE_CONFIG_DIR` or `~/.claude` | Claude Code config directory of the account to show, see [Credentials](#credentials) |
 | `--version` | | print the version |
 
@@ -105,6 +107,36 @@ The plugin uses `@claude-usage-bin` if it is set. Otherwise it uses `bin/claude-
 tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment shows that one account in every pane, whichever account each pane's Claude Code uses.
 
 `@claude-usage-max-age` must be a duration like `5m` or `1h30m`, `@claude-usage-warn` and `-crit` must be numbers, `@claude-usage-scoped` must be `off`, `warn` or `always`, and parentheses in the binary path, colors and config directory must be balanced. Otherwise the plugin shows a message when it loads and leaves the segment out. `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. tmux does not expand `#(...)`, `#{...}` or short aliases like `#H` in `@claude-usage-match` and `@claude-usage-suffix`, but `#[...]` styles in the suffix apply. tmux still runs `%` sequences in option values through strftime, so avoid `%` in them. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the foreground of `status-right-style` (or `status-left-style`). To keep an inline color after the segment, repeat it after the placeholder, as in `#[fg=blue]#{claude_usage}#[fg=blue]%R`.
+
+## Prompts and status bars
+
+`claude-usage --line` prints the line the tmux segment shows, like `5h 27% 4h10m · wk 3%`, with ANSI colors unless `NO_COLOR` is set. It never waits for the API: it prints what the cache holds, or nothing before the first fetch, and when that is older than `--max-age` it starts one `claude-usage` in the background to refresh the cache for the next call. A trailing `?` means the data is older than `--max-age`, because a refresh is running or failed; run `claude-usage` to see why. It exits 0 even when there is nothing to show.
+
+A [Starship](https://starship.rs) module, in `starship.toml`:
+
+```toml
+[custom.claude]
+command = 'claude-usage --line'
+when = true
+format = '$output '
+```
+
+Bars that do not read ANSI colors, such as waybar, polybar and i3blocks, can run `NO_COLOR=1 claude-usage --line`.
+
+### Claude Code status line
+
+In `~/.claude/settings.json`:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "claude-usage --statusline"
+  }
+}
+```
+
+For Pro, Max and Ultra subscribers, Claude Code passes the session and weekly limits to the command once the session has had a response. `--statusline` shows those, which are always current, and only uses the cache for what they lack: per-model limits with `--scoped`, or both limits before the first response. The line fits `COLUMNS`, less the four columns Claude Code keeps, by dropping the reset time and then limits from the end. Claude Code runs the command on events such as a new message, so to keep the reset time counting down while the session is idle, add `"refreshInterval": 60`.
 
 ## Troubleshooting
 
