@@ -13,6 +13,15 @@ import (
 	"github.com/sresarehumantoo/claude-usage/internal/usage"
 )
 
+// TestMain points every request at a dead proxy before the first one, because
+// net/http reads the proxy environment only once per process.
+func TestMain(m *testing.M) {
+	os.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	os.Unsetenv("NO_PROXY")
+	os.Unsetenv("no_proxy")
+	os.Exit(m.Run())
+}
+
 func TestRunVersion(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"--version"}, &out, &errOut); code != 0 {
@@ -88,7 +97,6 @@ func TestRunTmuxWithoutLoginPrintsNothing(t *testing.T) {
 
 // writeCache seeds the response cache. To keep run from calling the API, pass
 // a --max-age longer than age, or call writeFailure and pass any --max-age.
-// Any request that still gets through goes to a dead proxy.
 func writeCache(t *testing.T, body string, age time.Duration) string {
 	t.Helper()
 	const token = "sk-ant-oat01-test"
@@ -97,7 +105,6 @@ func writeCache(t *testing.T, body string, age time.Duration) string {
 	t.Setenv("XDG_CACHE_HOME", dir)
 	t.Setenv("HOME", dir)
 	t.Setenv("LocalAppData", dir)
-	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	path := usage.CacheFile("token:" + token)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
