@@ -23,6 +23,8 @@ var startRefresh = func(args []string) error {
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = detached()
+	// The caller's directory may be one the user wants to unmount or delete.
+	cmd.Dir = os.TempDir()
 	if err := cmd.Start(); err != nil {
 		return err
 	}
