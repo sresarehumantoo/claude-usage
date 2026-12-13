@@ -122,6 +122,36 @@ func TestRunTmuxWithoutLoginPrintsNothing(t *testing.T) {
 	}
 }
 
+func TestRunWithoutLoginIgnoresCache(t *testing.T) {
+	dir, cache := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("HOME", cache)
+	t.Setenv("LocalAppData", cache)
+	if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := usage.CacheFile(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"limits":[{"kind":"session","percent":5}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--tmux"}, {}, {"--json"}} {
+		var out, errOut bytes.Buffer
+		code := run(args, &out, &errOut)
+		if out.Len() != 0 || len(args) == 0 && code != 1 {
+			t.Errorf("%v: exit %d, stdout %q, want nothing", args, code, out.String())
+		}
+	}
+}
+
 // writeCache seeds the response cache. To keep run from calling the API, pass
 // a --max-age longer than age, or call writeFailure and pass any --max-age.
 const testToken = "sk-ant-oat01-test"

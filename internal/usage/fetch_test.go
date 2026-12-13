@@ -697,3 +697,22 @@ func TestFailureClamp(t *testing.T) {
 		}
 	}
 }
+
+func TestGetWithoutLoginIgnoresCache(t *testing.T) {
+	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	if _, err := f.Get(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-3 * time.Hour)
+	if err := os.Chtimes(f.CacheFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+	f.Token = func() (string, error) { return "", ErrNoLogin }
+	// The last call replays the failure marker the one before wrote.
+	for i, maxAge := range []time.Duration{0, time.Minute, time.Minute} {
+		snap, err := f.Get(context.Background(), maxAge)
+		if !errors.Is(err, ErrNoLogin) || snap.Body != nil {
+			t.Errorf("call %d: got %q, %v; want no body and ErrNoLogin", i, snap.Body, err)
+		}
+	}
+}

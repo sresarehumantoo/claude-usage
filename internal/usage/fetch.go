@@ -53,7 +53,7 @@ func CacheFile(account string) string {
 
 // Get returns the usage body, from the cache when it is younger than maxAge.
 // When a fetch fails but a cache exists, it returns the stale snapshot along
-// with the fetch error. A failed request is not retried before the time the
+// with the fetch error, unless the error is ErrNoLogin. A failed request is not retried before the time the
 // server sent in Retry-After. With maxAge set, it is also not retried for
 // maxAge, doubling with each consecutive failure up to maxBackoff, so a status
 // line redrawing every few seconds cannot keep a rate limit tripped.
@@ -102,7 +102,8 @@ func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 			return Snapshot{Body: body, FetchedAt: time.Now()}, nil
 		}
 	}
-	if cacheErr == nil {
+	// Without a login there is no account for the cache to belong to.
+	if cacheErr == nil && !errors.Is(err, ErrNoLogin) {
 		return Snapshot{Body: cached, FetchedAt: cachedAt, Stale: true}, err
 	}
 	return Snapshot{}, err
@@ -121,12 +122,15 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	// A failure without a token is one loading it, which on macOS runs
 	// security every time and may ask for Keychain access again.
 	if ok && fl.Token == "" && maxAge > 0 && now.Before(fl.Until) {
+		if fl.NoLogin {
+			return nil, ErrNoLogin
+		}
 		return nil, errors.New(fl.Err)
 	}
 	token, err := f.Token()
 	if err != nil {
 		if maxAge > 0 {
-			f.writeFailure(failure{Until: now.Add(min(maxAge, tokenRetry)), RetryAfter: fl.RetryAfter, Err: stripControl(err.Error())})
+			f.writeFailure(failure{Until: now.Add(min(maxAge, tokenRetry)), RetryAfter: fl.RetryAfter, Err: stripControl(err.Error()), NoLogin: errors.Is(err, ErrNoLogin)})
 		}
 		return nil, err
 	}
@@ -316,7 +320,8 @@ type failure struct {
 	Err        string    `json:"error"`
 	Count      int       `json:"count"`
 	// Token identifies the token that failed, without revealing it.
-	Token string `json:"token"`
+	Token   string `json:"token"`
+	NoLogin bool   `json:"no_login,omitempty"`
 }
 
 // clamp shortens waits beyond the longest one refresh sets, as after the clock
