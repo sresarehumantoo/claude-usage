@@ -72,6 +72,7 @@ func TestRunTmuxWithoutLoginPrintsNothing(t *testing.T) {
 
 // writeCache seeds the response cache. To keep run from calling the API, pass
 // a --max-age longer than age, or call writeFailure and pass any --max-age.
+// Any request that still gets through goes to a dead proxy.
 func writeCache(t *testing.T, body string, age time.Duration) string {
 	t.Helper()
 	const token = "sk-ant-oat01-test"
@@ -80,6 +81,7 @@ func writeCache(t *testing.T, body string, age time.Duration) string {
 	t.Setenv("XDG_CACHE_HOME", dir)
 	t.Setenv("HOME", dir)
 	t.Setenv("LocalAppData", dir)
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	path := usage.CacheFile("token:" + token)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
