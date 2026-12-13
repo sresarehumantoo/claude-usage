@@ -37,6 +37,8 @@ jobs:
             go: stable
           - os: macos-latest
             go: stable
+          - os: windows-latest
+            go: stable
           - os: ubuntu-latest
             go-file: go.mod
     steps:
