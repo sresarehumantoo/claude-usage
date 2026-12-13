@@ -66,7 +66,7 @@ Without TPM, run the plugin script after setting `status-right`:
 run-shell /path/to/claude-usage/claude-usage.tmux
 ```
 
-The segment shows only the session and weekly limits, like `5h 27% 4h10m · wk 4%`, and only while the active pane's command matches `@claude-usage-match`. It refreshes every `status-interval`, but the API is called at most once per `@claude-usage-max-age`, however many tmux clients are attached. A trailing `?` means the last fetch failed and cached data is shown; a failed fetch is retried after `@claude-usage-max-age`, doubling after each consecutive failure up to 30 minutes, or later if the API sends `Retry-After`. Without a subscription login the segment stays empty; run `claude-usage` in a terminal to see why.
+The segment shows the session and weekly limits, like `5h 27% 4h10m · wk 4%`, and per-model weekly limits only if `@claude-usage-scoped` asks for them, like `5h 27% 4h10m · wk 4% · fable 62%`. It shows only while the active pane's command matches `@claude-usage-match`. It refreshes every `status-interval`, but the API is called at most once per `@claude-usage-max-age`, however many tmux clients are attached. A trailing `?` means the last fetch failed and cached data is shown; a failed fetch is retried after `@claude-usage-max-age`, doubling after each consecutive failure up to 30 minutes, or later if the API sends `Retry-After`. Without a subscription login the segment stays empty; run `claude-usage` in a terminal to see why.
 
 The plugin uses `bin/claude-usage` in the plugin directory, building or rebuilding it when Go is installed and the sources are newer. Otherwise it uses `claude-usage` from `PATH`, or `@claude-usage-bin`.
 
@@ -77,11 +77,12 @@ The plugin uses `bin/claude-usage` in the plugin directory, building or rebuildi
 | `@claude-usage-warn` / `-crit` | `50` / `80` | thresholds in percent |
 | `@claude-usage-ok-color` / `-warn-color` / `-crit-color` | `green` / `yellow` / `red` | percent colors |
 | `@claude-usage-dim-color` | `colour244` | labels and reset time |
+| `@claude-usage-scoped` | `off` | per-model weekly limits: `off`, `warn` (each once it reaches `@claude-usage-warn`) or `always` |
 | `@claude-usage-suffix` | a space | text after the segment |
 | `@claude-usage-insert-before` | | instead of the placeholder, insert the segment before the first occurrence of this text in `status-right` |
 | `@claude-usage-bin` | | use this binary instead |
 
-Option values must not contain `'`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in.
+Option values must not contain `'`. An `@claude-usage-scoped` value other than `off`, `warn` or `always` shows a message when the plugin loads and leaves the segment out. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in.
 
 ## Development
 
