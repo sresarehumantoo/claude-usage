@@ -36,7 +36,7 @@ claude-usage --tmux    # the status-bar line
 | `--ok-color`, `--warn-color`, `--crit-color`, `--dim-color` | `green`, `yellow`, `red`, `colour244` | tmux colors for `--tmux` |
 | `--version` | | print the version |
 
-Color in the terminal follows `NO_COLOR` and is off when output is not a terminal. Lines fit the terminal width (or `COLUMNS` when output is not a terminal): the bars shrink first, then the reset dates are left out. `claude-usage --help` also lists the environment variables and exit codes: 0 when usage was shown, even from the cache after a failed fetch; 1 when there is nothing to show; 2 for invalid flags.
+Color in the terminal follows `NO_COLOR` and is off when output is not a terminal. To fit the terminal width (or `COLUMNS` when output is not a terminal), the bars shrink, then the reset dates go, then the bars; very narrow terminals still wrap. `claude-usage --help` also lists the environment variables and exit codes: 0 when usage was shown, even from the cache after a failed fetch; 1 when there is nothing to show; 2 for invalid flags.
 
 ### Credentials
 
