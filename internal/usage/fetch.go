@@ -164,7 +164,7 @@ func (f *Fetcher) lock(ctx context.Context) (func(), error) {
 	if f.CacheFile == "" {
 		return noop, nil
 	}
-	lf, err := os.OpenFile(f.CacheFile+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	lf, err := openNoFollow(f.CacheFile+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return noop, nil
 	}
@@ -259,7 +259,7 @@ func (f *Fetcher) readFailure() (failure, bool) {
 	if f.CacheFile == "" {
 		return fl, false
 	}
-	b, err := os.ReadFile(f.failureFile())
+	b, _, err := readFile(f.failureFile())
 	if err != nil || json.Unmarshal(b, &fl) != nil {
 		return fl, false
 	}
@@ -271,7 +271,7 @@ func (f *Fetcher) writeFailure(fl failure) {
 		return
 	}
 	b, _ := json.Marshal(fl)
-	_ = os.WriteFile(f.failureFile(), b, 0o600)
+	writeFile(f.failureFile(), b)
 }
 
 func (f *Fetcher) clearFailure() {
@@ -284,26 +284,40 @@ func (f *Fetcher) readCache() ([]byte, time.Time, error) {
 	if f.CacheFile == "" {
 		return nil, time.Time{}, os.ErrNotExist
 	}
-	st, err := os.Stat(f.CacheFile)
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	body, err := os.ReadFile(f.CacheFile)
-	return body, st.ModTime(), err
+	return readFile(f.CacheFile)
 }
 
 // writeCache is best effort: a failed write only costs the next call a fetch.
 func (f *Fetcher) writeCache(body []byte) {
-	if f.CacheFile == "" {
-		return
+	if f.CacheFile != "" {
+		writeFile(f.CacheFile, body)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(f.CacheFile), "usage-*.tmp")
+}
+
+func readFile(name string) ([]byte, time.Time, error) {
+	file, err := openNoFollow(name, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer file.Close()
+	st, err := file.Stat()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	b, err := io.ReadAll(file)
+	return b, st.ModTime(), err
+}
+
+// writeFile replaces name with a new file instead of writing through it, so a
+// symlink planted at name is replaced rather than followed.
+func writeFile(name string, data []byte) {
+	tmp, err := os.CreateTemp(filepath.Dir(name), filepath.Base(name)+"-*.tmp")
 	if err != nil {
 		return
 	}
-	_, werr := tmp.Write(body)
+	_, werr := tmp.Write(data)
 	cerr := tmp.Close()
-	if werr != nil || cerr != nil || os.Rename(tmp.Name(), f.CacheFile) != nil {
+	if werr != nil || cerr != nil || os.Rename(tmp.Name(), name) != nil {
 		os.Remove(tmp.Name())
 	}
 }

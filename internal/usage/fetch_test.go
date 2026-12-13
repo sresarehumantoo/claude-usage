@@ -403,3 +403,38 @@ func TestGetRefusesSymlinkedCacheDir(t *testing.T) {
 		t.Errorf("wrote %d files through the symlink", len(entries))
 	}
 }
+
+func TestGetDoesNotFollowSymlinks(t *testing.T) {
+	for _, c := range []struct{ name, suffix, content string }{
+		{"cache", "", `{"limits":[{"kind":"session","percent":99}]}`},
+		{"failure marker", ".failed", `{"until":"2999-01-01T00:00:00Z","error":"planted","count":1}`},
+		{"lock", ".lock", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+			if err := os.MkdirAll(filepath.Dir(f.CacheFile), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			target := filepath.Join(t.TempDir(), "target")
+			if c.content != "" {
+				if err := os.WriteFile(target, []byte(c.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(target, f.CacheFile+c.suffix); err != nil {
+				t.Skip("cannot create symlinks:", err)
+			}
+			snap, err := f.Get(context.Background(), time.Hour)
+			if err != nil || string(snap.Body) != okBody || calls.Load() != 1 {
+				t.Fatalf("got %q, %v after %d calls; want a fresh fetch", snap.Body, err, calls.Load())
+			}
+			b, err := os.ReadFile(target)
+			if c.content == "" && !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("created the symlink's target: %v", err)
+			}
+			if c.content != "" && string(b) != c.content {
+				t.Errorf("wrote through the symlink: target now %q, %v", b, err)
+			}
+		})
+	}
+}
