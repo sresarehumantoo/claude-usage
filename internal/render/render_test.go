@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sresarehumantoo/claude-usage/internal/usage"
 )
@@ -84,7 +85,7 @@ func TestTmuxEmpty(t *testing.T) {
 
 func TestTerminal(t *testing.T) {
 	var buf bytes.Buffer
-	Terminal(&buf, parse(t, sample), Thresholds{50, 80}, false, now)
+	Terminal(&buf, parse(t, sample), Thresholds{50, 80}, false, 0, now)
 	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
 	if len(lines) != 4 {
 		t.Fatalf("got %d lines:\n%s", len(lines), buf.String())
@@ -107,9 +108,47 @@ func TestTerminal(t *testing.T) {
 	}
 }
 
+func TestTerminalWidth(t *testing.T) {
+	var natural bytes.Buffer
+	Terminal(&natural, parse(t, sample), Thresholds{50, 80}, false, 0, now)
+	for _, c := range []struct {
+		cols, bar int
+		dates     bool
+	}{
+		{120, 30, true},
+		{87, 30, true},
+		{80, 23, true},
+		{60, 22, false},
+		{50, 12, false},
+		{40, 0, false},
+	} {
+		var buf bytes.Buffer
+		Terminal(&buf, parse(t, sample), Thresholds{50, 80}, false, c.cols, now)
+		if c.cols >= 87 && buf.String() != natural.String() {
+			t.Errorf("%d columns: got\n%s\nwant the natural layout\n%s", c.cols, buf.String(), natural.String())
+		}
+		lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+		// The first three are the limits; the extra usage line is not shortened.
+		for _, line := range lines[:3] {
+			if n := utf8.RuneCountInString(line); n > c.cols {
+				t.Errorf("%d columns: %d wide: %q", c.cols, n, line)
+			}
+			if n := strings.Count(line, "█") + strings.Count(line, "░"); n != c.bar {
+				t.Errorf("%d columns: bar of %d, want %d: %q", c.cols, n, c.bar, line)
+			}
+			if _, reset, _ := strings.Cut(line, "resets"); strings.Contains(reset, "(") != c.dates {
+				t.Errorf("%d columns: dates shown = %v, want %v: %q", c.cols, !c.dates, c.dates, line)
+			}
+		}
+		if !strings.Contains(lines[0], "27.4%  resets in 4h10m") {
+			t.Errorf("%d columns: %q lost the percent or reset time", c.cols, lines[0])
+		}
+	}
+}
+
 func TestTerminalResetInThePast(t *testing.T) {
 	var buf bytes.Buffer
-	Terminal(&buf, parse(t, `{"limits":[{"kind":"session","percent":100,"resets_at":"2026-12-08T17:00:00Z"}]}`), Thresholds{50, 80}, false, now)
+	Terminal(&buf, parse(t, `{"limits":[{"kind":"session","percent":100,"resets_at":"2026-12-08T17:00:00Z"}]}`), Thresholds{50, 80}, false, 0, now)
 	if !strings.HasSuffix(buf.String(), "  resets now (17:00)\n") {
 		t.Errorf("got %q", buf.String())
 	}
@@ -121,7 +160,7 @@ func TestTerminalNoLimits(t *testing.T) {
 		`{"limits":[],"extra_usage":{"is_enabled":false}}`: "No plan limits reported\nExtra usage  off\n",
 	} {
 		var buf bytes.Buffer
-		Terminal(&buf, parse(t, body), Thresholds{50, 80}, false, now)
+		Terminal(&buf, parse(t, body), Thresholds{50, 80}, false, 0, now)
 		if buf.String() != want {
 			t.Errorf("%s: got %q, want %q", body, buf.String(), want)
 		}

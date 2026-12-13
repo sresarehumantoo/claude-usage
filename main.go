@@ -10,10 +10,12 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/sresarehumantoo/claude-usage/internal/render"
 	"github.com/sresarehumantoo/claude-usage/internal/usage"
+	"golang.org/x/term"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -119,7 +121,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, render.Tmux(u, th, colors, snap.Stale, now))
 		return 0
 	}
-	render.Terminal(stdout, u, th, colorEnabled(stdout), now)
+	render.Terminal(stdout, u, th, colorEnabled(stdout), termWidth(stdout), now)
 	if snap.Stale {
 		fmt.Fprintf(stderr, "\nShowing %s\n", staleNote(snap, err, now))
 	}
@@ -154,6 +156,17 @@ func newFetcher() *usage.Fetcher {
 		return c.AccessToken, err
 	}
 	return f
+}
+
+// termWidth returns 0, meaning no limit, when the width is unknown.
+func termWidth(w io.Writer) int {
+	if f, ok := w.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		if cols, _, err := term.GetSize(int(f.Fd())); err == nil {
+			return cols
+		}
+	}
+	cols, _ := strconv.Atoi(os.Getenv("COLUMNS"))
+	return cols
 }
 
 func colorEnabled(w io.Writer) bool {
