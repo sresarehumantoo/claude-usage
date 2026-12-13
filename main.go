@@ -115,7 +115,7 @@ func newFetcher() *usage.Fetcher {
 		return f
 	}
 	dir := usage.ConfigDir()
-	f.CacheFile = usage.CacheFile(dir)
+	f.CacheFile = usage.CacheFile(usage.CredentialsDir(dir))
 	f.Token = func() (string, error) {
 		c, err := usage.LoadCredentials(dir, time.Now())
 		return c.AccessToken, err

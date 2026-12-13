@@ -45,7 +45,7 @@ In order, it uses:
 
 1. `CLAUDE_CODE_OAUTH_TOKEN`, if set.
 2. `$CLAUDE_CONFIG_DIR/.credentials.json`, by default `~/.claude/.credentials.json` (Linux, and macOS if present).
-3. On macOS, the `Claude Code-credentials` Keychain item. macOS may ask once to allow access.
+3. On macOS, the Keychain item Claude Code stores its login in: `Claude Code-credentials`, or with `CLAUDE_CONFIG_DIR` set, `Claude Code-credentials-` followed by the first 8 hex digits of the SHA-256 of that value as written. macOS may ask once to allow access.
 
 It never refreshes the token itself, because that would rotate the refresh token and log Claude Code out. If the token has expired, start `claude` once. API key logins have no plan limits, so there is nothing to show.
 

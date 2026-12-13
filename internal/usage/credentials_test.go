@@ -69,3 +69,56 @@ func TestConfigDirHonorsEnv(t *testing.T) {
 		t.Errorf("ConfigDir() = %q", got)
 	}
 }
+
+func TestCredentialsDirDefault(t *testing.T) {
+	t.Setenv("HOME", "/home/alice")
+	if got := CredentialsDir(""); got != "/home/alice/.claude" {
+		t.Errorf("CredentialsDir(\"\") = %q", got)
+	}
+	if got := CredentialsDir("/some/dir"); got != "/some/dir" {
+		t.Errorf("CredentialsDir(/some/dir) = %q", got)
+	}
+}
+
+// The hashes were computed with sha256sum, independently of the code.
+func TestKeychainService(t *testing.T) {
+	tests := []struct{ dir, want string }{
+		{"", "Claude Code-credentials"},
+		{"/Users/alice/.claude-work", "Claude Code-credentials-be865d75"},
+		{"/Users/alice/.claude-work/", "Claude Code-credentials-95672096"},
+		{"/Users/alice/.claude", "Claude Code-credentials-5ac5e874"},
+	}
+	for _, tt := range tests {
+		if got := KeychainService(tt.dir); got != tt.want {
+			t.Errorf("KeychainService(%q) = %q, want %q", tt.dir, got, tt.want)
+		}
+	}
+}
+
+func TestLoadCredentialsKeychainService(t *testing.T) {
+	oldGOOS, oldRead := goos, readKeychain
+	t.Cleanup(func() { goos, readKeychain = oldGOOS, oldRead })
+	goos = "darwin"
+	var asked string
+	readKeychain = func(service string) ([]byte, error) {
+		asked = service
+		return []byte(`{"claudeAiOauth":{"accessToken":"tok"}}`), nil
+	}
+
+	dir := t.TempDir()
+	c, err := LoadCredentials(dir, time.Now())
+	if err != nil || c.AccessToken != "tok" {
+		t.Fatalf("got %q, %v", c.AccessToken, err)
+	}
+	if want := KeychainService(dir); asked != want {
+		t.Errorf("asked for %q, want %q", asked, want)
+	}
+
+	t.Setenv("HOME", t.TempDir())
+	if _, err := LoadCredentials("", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if asked != "Claude Code-credentials" {
+		t.Errorf("default dir asked for %q", asked)
+	}
+}
