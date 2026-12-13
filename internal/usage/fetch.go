@@ -325,6 +325,11 @@ func (f *Fetcher) lock(ctx context.Context) (func(), error) {
 		return noop, nil
 	}
 	lf, err := openFile(f.root, filepath.Base(f.CacheFile)+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	// macOS can fail an O_CREATE open with ENOENT while another process
+	// creates the same file, which by then exists.
+	for i := 0; i < 3 && errors.Is(err, os.ErrNotExist); i++ {
+		lf, err = openFile(f.root, filepath.Base(f.CacheFile)+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	}
 	if err != nil {
 		return noop, nil
 	}
