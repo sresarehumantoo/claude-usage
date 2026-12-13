@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -39,7 +40,7 @@ func newTestFetcher(t *testing.T, handler http.HandlerFunc) (*Fetcher, *atomic.I
 		URL:       srv.URL,
 		Client:    srv.Client(),
 		CacheFile: filepath.Join(t.TempDir(), "cache", "usage.json"),
-		Token:     func() (string, error) { return "tok", nil },
+		Token:     func(context.Context) (string, error) { return "tok", nil },
 	}, &calls
 }
 
@@ -258,7 +259,7 @@ func TestGetTokenErrorIsThrottledBriefly(t *testing.T) {
 		f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
 		var loads int
 		denied := errors.New("reading the macOS Keychain: exit status 51")
-		f.Token = func() (string, error) { loads++; return "", denied }
+		f.Token = func(context.Context) (string, error) { loads++; return "", denied }
 		for i := 0; i < 3; i++ {
 			if _, err := f.Get(context.Background(), c.maxAge); err == nil || !strings.Contains(err.Error(), "exit status 51") {
 				t.Fatalf("max age %v, call %d: err = %v", c.maxAge, i, err)
@@ -273,12 +274,59 @@ func TestGetTokenErrorIsThrottledBriefly(t *testing.T) {
 			t.Errorf("max age %v: a terminal run did not retry the token", c.maxAge)
 		}
 
-		f.Token = func() (string, error) { return "tok", nil }
+		f.Token = func(context.Context) (string, error) { return "tok", nil }
 		fl.Until = time.Now().Add(-time.Second)
 		rooted(t, f).writeFailure(fl)
 		if snap, err := f.Get(context.Background(), c.maxAge); err != nil || string(snap.Body) != okBody || calls.Load() != 1 {
 			t.Errorf("max age %v: got %q, %v after the token loaded", c.maxAge, snap.Body, err)
 		}
+	}
+}
+
+func TestGetTokenTimeoutBacksOff(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	var loads int
+	f.Token = func(ctx context.Context) (string, error) {
+		loads++
+		<-ctx.Done()
+		return "", fmt.Errorf("reading the macOS Keychain: %w", ctx.Err())
+	}
+	get := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		_, err := f.Get(ctx, 5*time.Minute)
+		return err
+	}
+	for i, want := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 30 * time.Minute, 30 * time.Minute} {
+		if err := get(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timeout %d: err = %v", i+1, err)
+		}
+		if err := get(); err == nil || loads != i+1 {
+			t.Fatalf("timeout %d: %d token loads, want the next run to wait", i+1, loads)
+		}
+		fl, _ := rooted(t, f).readFailure()
+		if wait := time.Until(fl.Until); !fl.TokenErr || wait > want || wait < want-5*time.Second {
+			t.Errorf("timeout %d: waits %v, want %v", i+1, wait.Round(time.Second), want)
+		}
+		fl.Until = time.Now().Add(-time.Second)
+		rooted(t, f).writeFailure(fl)
+	}
+
+	// While a 401 backs off, a token check that times out also stops checks.
+	fl := failure{Until: time.Now().Add(time.Hour), Status: http.StatusUnauthorized, Count: 1, Token: tokenID("old")}
+	rooted(t, f).writeFailure(fl)
+	loads = 0
+	if err := get(); err == nil || loads != 1 {
+		t.Fatalf("401 backoff: err %v after %d token loads", err, loads)
+	}
+	got, _ := rooted(t, f).readFailure()
+	got.Checked = time.Now().Add(-tokenRetry)
+	rooted(t, f).writeFailure(got)
+	if get(); loads != 1 || !got.TokenErr || got.Count != 2 {
+		t.Errorf("401 backoff: %d token loads, failure %+v; want no second load", loads, got)
+	}
+	if calls.Load() != 0 {
+		t.Errorf("%d requests, want none", calls.Load())
 	}
 }
 
@@ -291,7 +339,7 @@ func TestGetTokenErrorKeepsBackoff(t *testing.T) {
 	fl.Count, fl.Until = 5, time.Now().Add(-time.Second)
 	rooted(t, f).writeFailure(fl)
 
-	f.Token = func() (string, error) { return "", errors.New("keychain locked") }
+	f.Token = func(context.Context) (string, error) { return "", errors.New("keychain locked") }
 	f.Get(context.Background(), time.Minute)
 	got, _ := rooted(t, f).readFailure()
 	if wait := time.Until(got.Until); got.Count != 5 || got.Token != tokenID("tok") || !got.TokenErr || wait > tokenRetry || wait < tokenRetry-5*time.Second {
@@ -300,7 +348,7 @@ func TestGetTokenErrorKeepsBackoff(t *testing.T) {
 
 	got.Until = time.Now().Add(-time.Second)
 	rooted(t, f).writeFailure(got)
-	f.Token = func() (string, error) { return "tok", nil }
+	f.Token = func(context.Context) (string, error) { return "tok", nil }
 	f.Get(context.Background(), time.Minute)
 	if got, _ = rooted(t, f).readFailure(); got.Count != 6 || got.TokenErr || time.Until(got.Until) < 29*time.Minute {
 		t.Errorf("next failure = %+v, want count 6 and the full backoff", got)
@@ -359,7 +407,7 @@ func TestGetStatusErrorMessages(t *testing.T) {
 			f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "echo "+r.Header.Get("Authorization"), c.status)
 			})
-			f.Token = func() (string, error) { return secret, nil }
+			f.Token = func(context.Context) (string, error) { return secret, nil }
 			f.EnvToken = c.envToken
 			_, err := f.Get(context.Background(), 0)
 			if err == nil {
@@ -386,7 +434,7 @@ func TestGetRateLimitSaysWhenToRetry(t *testing.T) {
 		w.Header().Set("Retry-After", "600")
 		http.Error(w, "echo "+r.Header.Get("Authorization"), http.StatusTooManyRequests)
 	})
-	f.Token = func() (string, error) { return secret, nil }
+	f.Token = func(context.Context) (string, error) { return secret, nil }
 	// The second call is served from the failure marker during backoff.
 	for i, maxAge := range []time.Duration{0, time.Minute} {
 		_, err := f.Get(context.Background(), maxAge)
@@ -441,7 +489,7 @@ func TestGetRejectsInvalidJSON(t *testing.T) {
 
 func TestGetTokenErrorSkipsRequest(t *testing.T) {
 	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
-	f.Token = func() (string, error) { return "", ErrNoLogin }
+	f.Token = func(context.Context) (string, error) { return "", ErrNoLogin }
 	if _, err := f.Get(context.Background(), 0); !errors.Is(err, ErrNoLogin) {
 		t.Fatalf("err = %v, want ErrNoLogin", err)
 	}
@@ -664,7 +712,7 @@ func TestGetNewTokenIgnoresFailure(t *testing.T) {
 		}
 		w.Write([]byte(okBody))
 	})
-	f.Token = func() (string, error) { return secret, nil }
+	f.Token = func(context.Context) (string, error) { return secret, nil }
 	f.Get(context.Background(), time.Minute)
 	f.Get(context.Background(), time.Minute)
 	if n := calls.Load(); n != 1 {
@@ -675,7 +723,7 @@ func TestGetNewTokenIgnoresFailure(t *testing.T) {
 		t.Fatalf("failure marker %s, %v; want the token's ID and not the token", raw, err)
 	}
 
-	f.Token = func() (string, error) { return "sk-ant-oat01-refreshed", nil }
+	f.Token = func(context.Context) (string, error) { return "sk-ant-oat01-refreshed", nil }
 	if _, err := f.Get(context.Background(), time.Minute); err == nil || calls.Load() != 1 {
 		t.Fatalf("err %v after %d calls; want the token checked only after tokenRetry", err, calls.Load())
 	}
@@ -697,7 +745,7 @@ func TestGetNewTokenKeepsRetryAfter(t *testing.T) {
 		http.Error(w, "slow down", http.StatusTooManyRequests)
 	})
 	f.Get(context.Background(), time.Minute)
-	f.Token = func() (string, error) { return "refreshed", nil }
+	f.Token = func(context.Context) (string, error) { return "refreshed", nil }
 	f.Get(context.Background(), time.Minute)
 	if n := calls.Load(); n != 1 {
 		t.Errorf("server called %d times, want 1", n)
@@ -765,7 +813,7 @@ func TestGetWithoutLoginIgnoresCache(t *testing.T) {
 	if err := os.Chtimes(f.CacheFile, old, old); err != nil {
 		t.Fatal(err)
 	}
-	f.Token = func() (string, error) { return "", ErrNoLogin }
+	f.Token = func(context.Context) (string, error) { return "", ErrNoLogin }
 	// The last call replays the failure marker the one before wrote.
 	for i, maxAge := range []time.Duration{0, time.Minute, time.Minute} {
 		snap, err := f.Get(context.Background(), maxAge)
@@ -827,7 +875,7 @@ func TestGetThrottlesTokenLoadsDuringBackoff(t *testing.T) {
 				http.Error(w, "no", c.status)
 			})
 			var loads atomic.Int32
-			f.Token = func() (string, error) { loads.Add(1); return "tok", nil }
+			f.Token = func(context.Context) (string, error) { loads.Add(1); return "tok", nil }
 			for i := 0; i < 600; i++ {
 				f.Get(context.Background(), 5*time.Minute)
 			}
@@ -890,7 +938,7 @@ func TestGetLogoutDuringAuthBackoffHidesCache(t *testing.T) {
 	fl.Checked = time.Now().Add(-tokenRetry)
 	rooted(t, f).writeFailure(fl)
 
-	f.Token = func() (string, error) { return "", ErrNoLogin }
+	f.Token = func(context.Context) (string, error) { return "", ErrNoLogin }
 	// The second call replays the failure marker the first one wrote.
 	for i := 0; i < 2; i++ {
 		snap, err := f.Get(context.Background(), time.Minute)

@@ -47,23 +47,33 @@ The token is never refreshed here; if it has expired, start claude once.
 Environment:
   CLAUDE_CODE_OAUTH_TOKEN  access token to use instead of Claude Code's login
   CLAUDE_CONFIG_DIR        Claude Code's config directory (default ~/.claude)
-  NO_COLOR                 turn off color in the terminal
-  COLUMNS                  width to fit when output is not a terminal
+  NO_COLOR                 turn off color in the terminal, --line and --statusline
+  COLUMNS                  width to fit when output is not a terminal, and
+                           with --statusline
 
 Exit status:
   0  usage shown, possibly from the cache after a failed fetch (the error
-     goes to stderr); with --tmux, also when there is nothing to show
+     goes to stderr); with --tmux, --line or --statusline, also when there
+     is nothing to show
   1  nothing to show: no login, the fetch failed with nothing cached, or
      the response could not be read
   2  invalid flags
 `
 
 func run(args []string, stdout, stderr io.Writer) int {
+	// --refresh is internal: --line and --statusline start claude-usage with
+	// it to update the cache in the background.
+	refresh := len(args) > 0 && args[0] == "--refresh"
+	if refresh {
+		args = args[1:]
+	}
 	fs := flag.NewFlagSet("claude-usage", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print the raw API response")
 	tmux := fs.Bool("tmux", false, "print a compact line with tmux styles for status-right")
-	maxAge := fs.Duration("max-age", 0, "reuse a cached response younger than this (default 0, or 5m with --tmux, which uses at least 1m)")
+	line := fs.Bool("line", false, "print a compact line for prompts and status bars, without waiting for the API")
+	statusline := fs.Bool("statusline", false, "like --line, for Claude Code's statusLine: reads its JSON on stdin")
+	maxAge := fs.Duration("max-age", 0, "reuse a cached response younger than this (default 0, or 5m with --tmux, --line or --statusline, which use at least 1m)")
 	warnAt := fs.Float64("warn", 50, "percent at which a limit shows as warning")
 	critAt := fs.Float64("crit", 80, "percent at which a limit shows as critical")
 	okColor := fs.String("ok-color", "green", "tmux color below --warn")
@@ -71,7 +81,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	critColor := fs.String("crit-color", "red", "tmux color from --crit")
 	dimColor := fs.String("dim-color", "colour244", "tmux color for labels and reset times")
 	scoped := render.ScopedOff
-	fs.Func("scoped", "`mode` for per-model weekly limits in --tmux: off, warn (from --warn) or always (default off)", func(s string) error {
+	fs.Func("scoped", "`mode` for per-model weekly limits in --tmux, --line and --statusline: off, warn (from --warn) or always (default off)", func(s string) error {
 		switch m := render.Scoped(s); m {
 		case render.ScopedOff, render.ScopedWarn, render.ScopedAlways:
 			scoped = m
@@ -103,17 +113,36 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	maxAgeSet := false
 	fs.Visit(func(fl *flag.Flag) { maxAgeSet = maxAgeSet || fl.Name == "max-age" })
-	if *tmux && !maxAgeSet {
+	if (*tmux || *line || *statusline) && !maxAgeSet {
 		*maxAge = 5 * time.Minute
 	}
-	// Every tmux client runs this on every redraw, so without a floor they
-	// would call the API several times a minute between them.
-	if *tmux {
+	// Every tmux client, prompt or status line runs this on every redraw, so
+	// without a floor they would call the API several times a minute.
+	if *tmux || *line || *statusline {
 		*maxAge = max(*maxAge, time.Minute)
 	}
+	th := render.Thresholds{Warn: *warnAt, Crit: *critAt}
 
 	f := newFetcher(*configDir)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if refresh {
+		defer f.ReleaseRefresh()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _ = f.Get(ctx, *maxAge)
+		return 0
+	}
+	if *line || *statusline {
+		printLine(stdout, f, *statusline, *maxAge, *configDir, th, scoped)
+		return 0
+	}
+	// On macOS, loading the token can wait for the user to answer a Keychain
+	// prompt, which a terminal run allows time for; the request itself keeps
+	// the client's timeout.
+	timeout := 2 * time.Minute
+	if *tmux {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	snap, err := f.Get(ctx, *maxAge)
 	if snap.CacheErr != nil && !*tmux && !errors.Is(err, snap.CacheErr) {
@@ -155,7 +184,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 1
 	}
-	th := render.Thresholds{Warn: *warnAt, Crit: *critAt}
 	now := time.Now()
 
 	if *tmux {
@@ -170,6 +198,47 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+// printLine never waits for the API: it shows what the cache has and leaves
+// refreshing it to a background process. With statusline, the session and
+// weekly limits Claude Code passes on stdin replace the cached ones, and the
+// cache is only read for what they lack.
+func printLine(stdout io.Writer, f *usage.Fetcher, statusline bool, maxAge time.Duration, configDir string, th render.Thresholds, scoped render.Scoped) {
+	var live []usage.Limit
+	cols := 0
+	if statusline {
+		live = statusLineLimits(stdin)
+		// Claude Code cuts off lines that come within four columns of the edge.
+		if c, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && c > 0 {
+			if cols = c - 4; cols <= 0 {
+				return
+			}
+		}
+	}
+	var cached *usage.Usage
+	stale := false
+	if !statusline || len(live) < 2 || scoped != render.ScopedOff {
+		snap, err := f.Cached(maxAge)
+		if err != nil || snap.Stale {
+			refreshInBackground(f, maxAge, configDir)
+		}
+		if err == nil {
+			if u, perr := usage.Parse(snap.Body); perr == nil {
+				cached, stale = u, snap.Stale
+			}
+		}
+	}
+	u := cached
+	if statusline {
+		u = mergeLimits(live, cached, time.Now())
+	}
+	if u == nil {
+		return
+	}
+	if s := render.Line(u, th, scoped, stale, os.Getenv("NO_COLOR") == "", cols, time.Now()); s != "" {
+		fmt.Fprintln(stdout, s)
+	}
+}
+
 func staleNote(snap usage.Snapshot, err error, now time.Time) string {
 	s := "cached data from " + usage.ShortTime(snap.FetchedAt, now)
 	if age := now.Sub(snap.FetchedAt); age >= time.Minute {
@@ -179,17 +248,17 @@ func staleNote(snap usage.Snapshot, err error, now time.Time) string {
 }
 
 func newFetcher(configDir string) *usage.Fetcher {
-	f := &usage.Fetcher{URL: usage.DefaultURL, Client: http.DefaultClient}
+	f := &usage.Fetcher{URL: usage.DefaultURL, Client: &http.Client{Timeout: 10 * time.Second}}
 	if tok := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" && configDir == "" {
 		f.CacheFile = usage.CacheFile("token:" + tok)
-		f.Token = func() (string, error) { return tok, nil }
+		f.Token = func(context.Context) (string, error) { return tok, nil }
 		f.EnvToken = true
 		return f
 	}
 	dir := usage.ConfigDir(configDir)
 	f.CacheFile = usage.CacheFile(usage.CredentialsDir(dir))
-	f.Token = func() (string, error) {
-		c, err := usage.LoadCredentials(dir, time.Now())
+	f.Token = func(ctx context.Context) (string, error) {
+		c, err := usage.LoadCredentials(ctx, dir, time.Now())
 		return c.AccessToken, err
 	}
 	return f

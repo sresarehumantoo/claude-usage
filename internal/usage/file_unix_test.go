@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 type foreignInfo struct{ os.FileInfo }
@@ -87,5 +89,62 @@ func TestGetRefusesSharedCacheDir(t *testing.T) {
 	}
 	if _, err := os.Stat(f.CacheFile + ".failed"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("failure written to a shared directory: %v", err)
+	}
+}
+
+func TestClaimRefreshDoesNotFollowMarkerSymlink(t *testing.T) {
+	f := newClaimFetcher(t)
+	dir := filepath.Dir(f.CacheFile)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	long := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(target, long, long); err != nil {
+		t.Fatal(err)
+	}
+	marker := f.CacheFile + ".refreshing"
+	if err := os.Symlink(target, marker); err != nil {
+		t.Fatal(err)
+	}
+	if f.ClaimRefresh(time.Minute) {
+		t.Error("claim granted over a fresh symlink to an old file")
+	}
+	old := unix.NsecToTimeval(long.UnixNano())
+	if err := unix.Lutimes(marker, []unix.Timeval{old, old}); err != nil {
+		t.Fatal(err)
+	}
+	if !f.ClaimRefresh(time.Minute) {
+		t.Fatal("claim refused over an old symlink")
+	}
+	f.ReleaseRefresh()
+	if b, err := os.ReadFile(target); err != nil || string(b) != "keep" {
+		t.Errorf("symlink target changed: %q, %v", b, err)
+	}
+	if _, err := os.Lstat(marker); !os.IsNotExist(err) {
+		t.Errorf("marker left: %v", err)
+	}
+}
+
+func TestLoadCredentialsRefusesFIFO(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, ".credentials.json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := LoadCredentials(context.Background(), dir, time.Now())
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("err = %v, want not a regular file", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("LoadCredentials blocked on a FIFO")
 	}
 }

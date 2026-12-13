@@ -1,11 +1,13 @@
 package usage
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,8 +33,11 @@ type Credentials struct {
 
 var (
 	goos         = runtime.GOOS
-	readKeychain = func(service string) ([]byte, error) {
-		out, err := exec.Command("security", "find-generic-password", "-s", service, "-w").Output()
+	readKeychain = func(ctx context.Context, service string) ([]byte, error) {
+		out, err := exec.CommandContext(ctx, "security", "find-generic-password", "-s", service, "-w").Output()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return out, keychainError(err)
 	}
 )
@@ -99,7 +104,7 @@ func KeychainService(configDir string) string {
 // LoadCredentials reads the login Claude Code stored for configDir (see
 // ConfigDir), falling back to the Keychain on macOS. It never refreshes the
 // token: that would rotate the refresh token out from under Claude Code.
-func LoadCredentials(configDir string, now time.Time) (Credentials, error) {
+func LoadCredentials(ctx context.Context, configDir string, now time.Time) (Credentials, error) {
 	// Reading a leading ~ relative to the working directory could pick up a
 	// planted login.
 	if homeRelative(configDir) {
@@ -116,11 +121,11 @@ func LoadCredentials(configDir string, now time.Time) (Credentials, error) {
 	var data []byte
 	err := os.ErrNotExist
 	if dir != "" {
-		data, err = os.ReadFile(path)
+		data, err = readRegular(path)
 	}
 	if errors.Is(err, os.ErrNotExist) && goos == "darwin" {
 		service := KeychainService(configDir)
-		data, err = readKeychain(service)
+		data, err = readKeychain(ctx, service)
 		path = "the macOS Keychain (" + service + ")"
 	}
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errNoItem) {
@@ -134,6 +139,24 @@ func LoadCredentials(configDir string, now time.Time) (Credentials, error) {
 		return Credentials{}, fmt.Errorf("parsing %s: %w", path, err)
 	}
 	return c, err
+}
+
+// readRegular opens path nonblocking and reads it only if it is a regular
+// file, so that a FIFO there cannot hang a refresh holding the fetch lock.
+func readRegular(path string) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|nonblock, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if fi, err := file.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	b, err := io.ReadAll(io.LimitReader(file, maxBody+1))
+	if err == nil && len(b) > maxBody {
+		err = fmt.Errorf("%s is larger than %d bytes", path, maxBody)
+	}
+	return b, err
 }
 
 func ParseCredentials(data []byte, now time.Time) (Credentials, error) {

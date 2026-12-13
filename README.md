@@ -1,6 +1,6 @@
 # claude-usage
 
-Shows your Claude subscription usage (the 5-hour session limit, the weekly limit and any per-model weekly limits) in the terminal, and in the tmux status bar while the active pane is running Claude Code.
+Shows your Claude subscription usage (the 5-hour session limit, the weekly limit and any per-model weekly limits) in the terminal, in the tmux status bar while the active pane is running Claude Code, and in Claude Code's own status line or a shell prompt.
 
 ```
 Session (5h)  ████████░░░░░░░░░░░░░░░░░░░░░░  27.1%  resets in 4h11m (17:10)
@@ -36,17 +36,19 @@ The version in archive names has no leading `v`: the archive for `v1.2.0` is `cl
 ## Usage
 
 ```sh
-claude-usage           # bars for every limit
-claude-usage --json    # the raw API response
-claude-usage --tmux    # the status-bar line
+claude-usage               # bars for every limit
+claude-usage --json        # the raw API response
+claude-usage --tmux        # the status-bar line
+claude-usage --line        # a line for prompts and status bars
+claude-usage --statusline  # the same for Claude Code's statusLine
 ```
 
 | Flag | Default | |
 | --- | --- | --- |
-| `--max-age` | `0`, or `5m` with `--tmux` | reuse a cached response younger than this; at least `1m` with `--tmux` |
+| `--max-age` | `0`, or `5m` with `--tmux`, `--line` or `--statusline` | reuse a cached response younger than this; at least `1m` with `--tmux`, `--line` and `--statusline` |
 | `--warn` / `--crit` | `50` / `80` | percent at which a limit turns yellow / red |
 | `--ok-color`, `--warn-color`, `--crit-color`, `--dim-color` | `green`, `yellow`, `red`, `colour244` | tmux colors for `--tmux` |
-| `--scoped` | `off` | per-model weekly limits in `--tmux`: `off`, `warn` (only from `--warn`) or `always` |
+| `--scoped` | `off` | per-model weekly limits in `--tmux`, `--line` and `--statusline`: `off`, `warn` (only from `--warn`) or `always` |
 | `--config-dir` | `$CLAUDE_CONFIG_DIR` or `~/.claude` | Claude Code config directory of the account to show, see [Credentials](#credentials) |
 | `--version` | | print the version |
 
@@ -68,7 +70,7 @@ It never refreshes the token itself, because that would rotate the refresh token
 
 Responses are cached in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS, `%LocalAppData%\claude-usage` on Windows), one cache per config directory, or per token with `CLAUDE_CODE_OAUTH_TOKEN`. The cache follows the directory, not the login in it: after logging in to another account in the same directory, the previous account's numbers can still be shown for up to `--max-age`, and as stale data while fetches fail. When a fetch fails, the last cached response is shown if it is less than a day old, and a note on stderr gives its age and the error. With `--json` that note is the only sign of stale data: stdout is still the cached response and the exit code is 0. Nothing cached is shown without a subscription login, that is when the credentials file or Keychain item is missing or holds no subscription login.
 
-Without a user cache directory (when `HOME` is unset, as under cron or `env -i`), nothing is cached. Nor is anything cached when the `claude-usage` cache directory is a symlink, or on Linux and macOS when it belongs to another user or can be written by other users; Windows has no such check and relies on `%LocalAppData%` being private to the user. The cache is what throttles runs with a nonzero `--max-age`, so without it they don't call the API at all and the tmux segment stays empty; a plain terminal run still calls it, and says on stderr why nothing was cached.
+Without a user cache directory (when `HOME` is unset, as under cron or `env -i`), nothing is cached. Nor is anything cached when the `claude-usage` cache directory is a symlink, or on Linux and macOS when it belongs to another user or can be written by other users; Windows has no such check and relies on `%LocalAppData%` being private to the user. The cache is what throttles runs with a nonzero `--max-age`, so without it they don't call the API at all: the tmux segment and `--line` stay empty, and `--statusline` shows only what Claude Code passes it; a plain terminal run still calls it, and says on stderr why nothing was cached.
 
 ## tmux plugin
 
@@ -85,7 +87,7 @@ Without TPM, run the plugin script after setting `status-right`:
 run-shell /path/to/claude-usage/claude-usage.tmux
 ```
 
-The segment shows the session and weekly limits, like `5h 27% 4h10m · wk 3%`, and per-model weekly limits only if `@claude-usage-scoped` asks for them, like `5h 27% 4h10m · wk 3% · fable 62%`. It shows only while the active pane's command matches `@claude-usage-match`. It refreshes every `status-interval`, but the API is called at most once per `@claude-usage-max-age`, however many tmux clients are attached. A trailing `?` means the last fetch failed and cached data is shown. A limit that has reset since the data was fetched shows `?` in place of its percent, in the terminal too. A failed fetch is retried after `@claude-usage-max-age`, doubling after each consecutive failure up to 30 minutes, or later if the API sends `Retry-After` (at most an hour). Without a subscription login the segment stays empty; run `claude-usage` in a terminal to see why. A login that is missing or could not be read (expired, or Keychain access denied) is tried again after a minute, or after `@claude-usage-max-age` if that is shorter.
+The segment shows the session and weekly limits, like `5h 27% 4h10m · wk 3%`, and per-model weekly limits only if `@claude-usage-scoped` asks for them, like `5h 27% 4h10m · wk 3% · fable 62%`. It shows only while the active pane's command matches `@claude-usage-match`. It refreshes every `status-interval`, but the API is called at most once per `@claude-usage-max-age`, however many tmux clients are attached. A trailing `?` means the last fetch failed and cached data is shown. A limit that has reset since the data was fetched shows `?` in place of its percent, in the terminal too. A failed fetch is retried after `@claude-usage-max-age`, doubling after each consecutive failure up to 30 minutes, or later if the API sends `Retry-After` (at most an hour). Without a subscription login the segment stays empty; run `claude-usage` in a terminal to see why. A login that is missing or could not be read (expired, or Keychain access denied) is tried again after a minute, or after `@claude-usage-max-age` if that is shorter. A Keychain prompt left unanswered for 10 seconds backs off like a failed fetch, so it does not come back every minute; a terminal run waits up to two minutes for it.
 
 The plugin uses `@claude-usage-bin` if it is set. Otherwise it uses `bin/claude-usage` in the plugin directory, building or rebuilding it when Go is installed and the sources are newer, and then `claude-usage` from `PATH`. A failed build shows a message, and an earlier build is still used if there is one.
 
@@ -105,6 +107,36 @@ The plugin uses `@claude-usage-bin` if it is set. Otherwise it uses `bin/claude-
 tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment shows that one account in every pane, whichever account each pane's Claude Code uses.
 
 `@claude-usage-max-age` must be a duration like `5m` or `1h30m`, `@claude-usage-warn` and `-crit` must be numbers, `@claude-usage-scoped` must be `off`, `warn` or `always`, and parentheses in the binary path, colors and config directory must be balanced. Otherwise the plugin shows a message when it loads and leaves the segment out. `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. tmux does not expand `#(...)`, `#{...}` or short aliases like `#H` in `@claude-usage-match` and `@claude-usage-suffix`, but `#[...]` styles in the suffix apply. tmux still runs `%` sequences in option values through strftime, so avoid `%` in them. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the foreground of `status-right-style` (or `status-left-style`). To keep an inline color after the segment, repeat it after the placeholder, as in `#[fg=blue]#{claude_usage}#[fg=blue]%R`.
+
+## Prompts and status bars
+
+`claude-usage --line` prints the line the tmux segment shows, like `5h 27% 4h10m · wk 3%`, with ANSI colors unless `NO_COLOR` is set. It never waits for the API: it prints what the cache holds, or nothing before the first fetch, and when that is older than `--max-age` it starts one `claude-usage` in the background to refresh the cache for the next call. A trailing `?` means the data is older than `--max-age`, because a refresh is running or failed; run `claude-usage` to see why. It exits 0 even when there is nothing to show.
+
+A [Starship](https://starship.rs) module, in `starship.toml`:
+
+```toml
+[custom.claude]
+command = 'claude-usage --line'
+when = true
+format = '$output '
+```
+
+Bars that do not read ANSI colors, such as waybar, polybar and i3blocks, can run `NO_COLOR=1 claude-usage --line`.
+
+### Claude Code status line
+
+In `~/.claude/settings.json`:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "claude-usage --statusline"
+  }
+}
+```
+
+For Pro, Max and Ultra subscribers, Claude Code passes the session and weekly limits to the command once the session has had a response. `--statusline` shows those, which come from the session's latest API response, and only uses the cache for what they lack: per-model limits with `--scoped`, or both limits before the first response. The line fits `COLUMNS`, less the four columns Claude Code keeps, by dropping the reset time and then limits from the end. The command cannot see the `statusLine` `padding` setting, so with padding the line may be cut off. Claude Code runs the command on events such as a new message, so to keep the reset time counting down while the session is idle, add `"refreshInterval": 60`.
 
 ## Troubleshooting
 

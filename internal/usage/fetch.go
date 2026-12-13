@@ -28,8 +28,9 @@ type Fetcher struct {
 	// CacheFile holds the last response; empty disables caching, and with it
 	// every fetch with a max age.
 	CacheFile string
-	// Token supplies the access token, and is only called on a cache miss.
-	Token func() (string, error)
+	// Token supplies the access token, and is only called on a cache miss. It
+	// should give up when ctx ends, since it may run security on macOS.
+	Token func(context.Context) (string, error)
 	// EnvToken means Token comes from CLAUDE_CODE_OAUTH_TOKEN, which changes
 	// the advice given for 401 and 403 responses.
 	EnvToken bool
@@ -40,7 +41,8 @@ type Fetcher struct {
 type Snapshot struct {
 	Body      []byte
 	FetchedAt time.Time
-	// Stale is set when the fetch failed and Body came from an older cache.
+	// Stale is set when Get's fetch failed and Body came from an older cache,
+	// or when Cached found the cache older than its max age.
 	Stale bool
 	// CacheErr says why the cache directory was not used.
 	CacheErr error
@@ -136,21 +138,43 @@ func fresh(cachedAt time.Time, maxAge time.Duration) bool {
 
 const clockSkew = time.Second
 
+// Cached returns the cached response without fetching, with Stale set when
+// it is not younger than maxAge. Like Get, it shows nothing older than
+// maxStale or after the login was found gone.
+func (f *Fetcher) Cached(maxAge time.Duration) (Snapshot, error) {
+	if f.CacheFile == "" {
+		return Snapshot{}, errNoCacheDir
+	}
+	g := *f
+	var err error
+	if g.root, err = openCache(filepath.Dir(f.CacheFile)); err != nil {
+		return Snapshot{CacheErr: err}, err
+	}
+	defer g.root.Close()
+	body, at, err := g.readCache()
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if time.Since(at).Abs() > maxStale {
+		return Snapshot{}, errors.New("the cache is too old to show")
+	}
+	if fl, ok := g.readFailure(); ok && fl.NoLogin {
+		return Snapshot{}, ErrNoLogin
+	}
+	return Snapshot{Body: body, FetchedAt: at, Stale: !fresh(at, maxAge)}, nil
+}
+
 func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, error) {
 	now := time.Now()
 	fl, ok := f.readFailure()
 	fl = fl.clamp(now, maxAge)
-	// Loading the token can run security on macOS, so a backoff is honored
-	// without it. Only a refused token can be cured by a new one, so only then
-	// is the token checked, and at most once per tokenRetry.
 	var token string
 	loaded := false
-	if ok && (now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)) {
-		refused := fl.Status == http.StatusUnauthorized || fl.Status == http.StatusForbidden
-		if fl.TokenErr || !refused || now.Before(fl.RetryAfter) || now.Before(fl.Checked.Add(tokenRetry)) {
+	if ok && fl.backingOff(now, maxAge) {
+		if fl.waiting(now) {
 			return nil, fl.err()
 		}
-		t, err := f.Token()
+		t, err := f.Token(ctx)
 		if errors.Is(err, ErrNoLogin) {
 			// The refused token's backoff is moot once its login is gone.
 			fl.TokenErr, fl.NoLogin, fl.Err = true, true, stripControl(err.Error())
@@ -160,18 +184,23 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 		}
 		if err != nil || tokenID(t) == fl.Token {
 			fl.Checked = now
+			if errors.Is(err, context.DeadlineExceeded) {
+				fl = fl.tokenTimedOut(time.Now(), maxAge)
+			}
 			f.writeFailure(fl)
 			return nil, fl.err()
 		}
 		token, loaded = t, true
 	}
 	if !loaded {
-		t, err := f.Token()
+		t, err := f.Token(ctx)
 		if err != nil {
 			// This keeps the backoff of an outage going on meanwhile.
 			if maxAge > 0 {
 				fl.TokenErr, fl.NoLogin, fl.Err = true, errors.Is(err, ErrNoLogin), stripControl(err.Error())
-				if until := now.Add(min(maxAge, tokenRetry)); until.After(fl.Until) {
+				if errors.Is(err, context.DeadlineExceeded) {
+					fl = fl.tokenTimedOut(time.Now(), maxAge)
+				} else if until := now.Add(min(maxAge, tokenRetry)); until.After(fl.Until) {
 					fl.Until = until
 				}
 				f.writeFailure(fl)
@@ -413,6 +442,32 @@ func (fl failure) clamp(now time.Time, maxAge time.Duration) failure {
 	return fl
 }
 
+// tokenTimedOut backs off after loading the token ran out of time, which on
+// macOS can mean a Keychain prompt nobody answered. Doubling the wait like a
+// failed fetch, instead of retrying after tokenRetry, keeps a background run
+// from raising the prompt again every minute.
+func (fl failure) tokenTimedOut(now time.Time, maxAge time.Duration) failure {
+	fl.TokenErr = true
+	fl.Count++
+	if until := now.Add(backoff(max(maxAge, tokenRetry), fl.Count)); until.After(fl.Until) {
+		fl.Until = until
+	}
+	return fl
+}
+
+func (fl failure) backingOff(now time.Time, maxAge time.Duration) bool {
+	return now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)
+}
+
+// waiting reports whether a refresh during the backoff would only return the
+// recorded failure. Loading the token can run security on macOS, so a backoff
+// is honored without it. Only a refused token can be cured by a new one, so
+// only then is the token checked, and at most once per tokenRetry.
+func (fl failure) waiting(now time.Time) bool {
+	refused := fl.Status == http.StatusUnauthorized || fl.Status == http.StatusForbidden
+	return fl.TokenErr || !refused || now.Before(fl.RetryAfter) || now.Before(fl.Checked.Add(tokenRetry))
+}
+
 func tokenID(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:8])
@@ -492,16 +547,18 @@ func readFile(root *os.Root, name string) ([]byte, time.Time, error) {
 }
 
 // writeFile replaces name with a new file instead of writing through it, so a
-// symlink at name is replaced rather than followed.
-func writeFile(root *os.Root, name string, data []byte) {
+// symlink at name is replaced rather than followed. It reports whether it did.
+func writeFile(root *os.Root, name string, data []byte) bool {
 	tmp := name + "-" + rand.Text() + ".tmp"
 	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return
+		return false
 	}
 	_, werr := file.Write(data)
 	cerr := file.Close()
 	if werr != nil || cerr != nil || root.Rename(tmp, name) != nil {
 		_ = root.Remove(tmp)
+		return false
 	}
+	return true
 }

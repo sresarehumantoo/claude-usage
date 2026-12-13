@@ -22,6 +22,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	os.Unsetenv("NO_PROXY")
 	os.Unsetenv("no_proxy")
+	startRefresh = func([]string) error { return errors.New("tests must stub startRefresh") }
 	os.Exit(m.Run())
 }
 
@@ -73,7 +74,7 @@ func TestRunHelp(t *testing.T) {
 	if strings.Contains(help, "-1ns") {
 		t.Errorf("help shows the internal --max-age default:\n%s", help)
 	}
-	for _, s := range []string{"(default 0, or 5m with --tmux, which uses at least 1m)", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "NO_COLOR", "COLUMNS", "Keychain", "Exit status"} {
+	for _, s := range []string{"(default 0, or 5m with --tmux, --line or --statusline, which use at least 1m)", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "NO_COLOR", "COLUMNS", "Keychain", "Exit status"} {
 		if !strings.Contains(help, s) {
 			t.Errorf("help lacks %q:\n%s", s, help)
 		}
@@ -328,5 +329,328 @@ func TestNewFetcherConfigDirBeatsToken(t *testing.T) {
 	}
 	if got, want := newFetcher("").CacheFile, usage.CacheFile("token:tok"); got != want {
 		t.Errorf("CacheFile = %q, want %q", got, want)
+	}
+}
+
+func stubRefresh(t *testing.T) *[][]string {
+	t.Helper()
+	var calls [][]string
+	old := startRefresh
+	t.Cleanup(func() { startRefresh = old })
+	startRefresh = func(args []string) error {
+		calls = append(calls, args)
+		return nil
+	}
+	return &calls
+}
+
+func setStdin(t *testing.T, s string) {
+	t.Helper()
+	old := stdin
+	t.Cleanup(func() { stdin = old })
+	stdin = strings.NewReader(s)
+}
+
+const lineCache = `{"limits":[
+	{"kind":"session","percent":5},
+	{"kind":"weekly_all","percent":2},
+	{"kind":"weekly_scoped","percent":62,"scope":{"model":{"display_name":"Fable"}}}
+]}`
+
+func TestRunLineMaxAgeDefault(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	for _, mode := range []string{"--line", "--statusline"} {
+		writeCache(t, lineCache, 2*time.Minute)
+		setStdin(t, "")
+		calls := stubRefresh(t)
+		var out, errOut bytes.Buffer
+		if code := run([]string{mode}, &out, &errOut); code != 0 || out.String() != "5h 5% · wk 2%\n" || len(*calls) != 0 {
+			t.Errorf("%s: exit %d, stdout %q, %d refreshes, want the 2m old cache as fresh", mode, code, out.String(), len(*calls))
+		}
+		out.Reset()
+		if code := run([]string{mode, "--max-age", "1m"}, &out, &errOut); code != 0 || out.String() != "5h 5% · wk 2% ?\n" {
+			t.Errorf("%s --max-age 1m: exit %d, stdout %q, want the cache as stale", mode, code, out.String())
+		}
+		if want := [][]string{{"--refresh", "--max-age", "1m0s"}}; fmt.Sprint(*calls) != fmt.Sprint(want) {
+			t.Errorf("%s: refreshes %q, want %q", mode, *calls, want)
+		}
+	}
+}
+
+func TestRunLineMaxAgeFloor(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	for _, mode := range []string{"--line", "--statusline"} {
+		writeCache(t, lineCache, 30*time.Second)
+		setStdin(t, "")
+		calls := stubRefresh(t)
+		var out, errOut bytes.Buffer
+		if code := run([]string{mode, "--max-age", "0"}, &out, &errOut); code != 0 || out.String() != "5h 5% · wk 2%\n" || len(*calls) != 0 {
+			t.Errorf("%s --max-age 0: exit %d, stdout %q, %d refreshes, want the 30s old cache as fresh", mode, code, out.String(), len(*calls))
+		}
+	}
+}
+
+func TestRunLineStaleCacheRefreshesOnceInBackground(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	path := writeCache(t, lineCache, 10*time.Minute)
+	calls := stubRefresh(t)
+	for i := 0; i < 3; i++ {
+		var out, errOut bytes.Buffer
+		start := time.Now()
+		if code := run([]string{"--line"}, &out, &errOut); code != 0 || out.String() != "5h 5% · wk 2% ?\n" {
+			t.Errorf("run %d: exit %d, stdout %q, stderr %q", i, code, out.String(), errOut.String())
+		}
+		if d := time.Since(start); d > time.Second {
+			t.Errorf("run %d took %v", i, d)
+		}
+	}
+	if want := [][]string{{"--refresh", "--max-age", "5m0s"}}; fmt.Sprint(*calls) != fmt.Sprint(want) {
+		t.Errorf("refreshes %q, want %q", *calls, want)
+	}
+	// A fetch, even one failing at the dead proxy, would leave a failure marker.
+	if _, err := os.Stat(path + ".failed"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("--line fetched in the foreground: %v", err)
+	}
+}
+
+func TestRunLineMissingCache(t *testing.T) {
+	os.Remove(writeCache(t, "", 0))
+	calls := stubRefresh(t)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--line", "--config-dir", "~/.claude-work"}, &out, &errOut); code != 0 || out.Len() != 0 {
+		t.Errorf("exit %d, stdout %q, want 0 and nothing", code, out.String())
+	}
+	if want := [][]string{{"--refresh", "--max-age", "5m0s", "--config-dir", "~/.claude-work"}}; fmt.Sprint(*calls) != fmt.Sprint(want) {
+		t.Errorf("refreshes %q, want %q", *calls, want)
+	}
+}
+
+func TestRunLineRefreshMarker(t *testing.T) {
+	path := writeCache(t, lineCache, 10*time.Minute)
+	marker := path + ".refreshing"
+	calls := stubRefresh(t)
+	var out, errOut bytes.Buffer
+	run([]string{"--line"}, &out, &errOut)
+	if _, err := os.Stat(marker); err != nil || len(*calls) != 1 {
+		t.Fatalf("marker: %v, %d refreshes, want the marker and 1", err, len(*calls))
+	}
+
+	writeFailure(t, path, "usage API returned 500 Internal Server Error")
+	out.Reset()
+	if code := run([]string{"--refresh", "--max-age", "5m0s"}, &out, &errOut); code != 0 || out.Len() != 0 {
+		t.Errorf("--refresh: exit %d, stdout %q", code, out.String())
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("--refresh left the marker: %v", err)
+	}
+
+	run([]string{"--line"}, &out, &errOut)
+	if len(*calls) != 1 {
+		t.Errorf("%d refreshes during the backoff, want none", len(*calls)-1)
+	}
+	if err := os.Remove(path + ".failed"); err != nil {
+		t.Fatal(err)
+	}
+	run([]string{"--line"}, &out, &errOut)
+	run([]string{"--line"}, &out, &errOut)
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(marker, old, old); err != nil {
+		t.Fatal(err)
+	}
+	run([]string{"--line"}, &out, &errOut)
+	if len(*calls) != 3 {
+		t.Errorf("%d refreshes, want 3: after the backoff ended and after the marker expired", len(*calls))
+	}
+}
+
+func TestRunLineColor(t *testing.T) {
+	writeCache(t, lineCache, 0)
+	t.Setenv("NO_COLOR", "")
+	var out, errOut bytes.Buffer
+	run([]string{"--line"}, &out, &errOut)
+	if !strings.Contains(out.String(), "\x1b[32m5%\x1b[0m") {
+		t.Errorf("stdout %q, want green", out.String())
+	}
+	out.Reset()
+	run([]string{"--line", "--warn", "4", "--crit", "5"}, &out, &errOut)
+	if !strings.Contains(out.String(), "\x1b[31m5%\x1b[0m") || !strings.Contains(out.String(), "\x1b[32m2%\x1b[0m") {
+		t.Errorf("--warn 4 --crit 5: stdout %q", out.String())
+	}
+	t.Setenv("NO_COLOR", "1")
+	out.Reset()
+	run([]string{"--line", "--scoped", "always"}, &out, &errOut)
+	if out.String() != "5h 5% · wk 2% · fable 62%\n" {
+		t.Errorf("NO_COLOR: stdout %q", out.String())
+	}
+}
+
+// statusLineJSON is the example from Claude Code's statusLine documentation,
+// with reset times relative to now.
+func statusLineJSON(rateLimits bool) string {
+	rl := ""
+	if rateLimits {
+		now := time.Now().Unix()
+		rl = fmt.Sprintf(`,
+  "rate_limits": {
+    "five_hour": {"used_percentage": 23.5, "resets_at": %d},
+    "seven_day": {"used_percentage": 41.2, "resets_at": %d},
+    "spend_limit": {"used_percentage": 62.8, "resets_at": %d, "used_usd": 314.12, "limit_usd": 500, "period": "monthly"}
+  }`, now+4*3600+10*60+10, now+6*86400, now+20*86400)
+	}
+	return `{
+  "cwd": "/current/working/directory",
+  "session_id": "abc123...",
+  "transcript_path": "/path/to/transcript.jsonl",
+  "model": {"id": "claude-opus-4-7", "display_name": "Opus"},
+  "workspace": {"current_dir": "/current/working/directory", "project_dir": "/original/project/directory"},
+  "version": "2.1.90",
+  "output_style": {"name": "default"},
+  "cost": {"total_cost_usd": 0.01234, "total_duration_ms": 45000, "total_api_duration_ms": 2300, "total_lines_added": 156, "total_lines_removed": 23},
+  "context_window": {"total_input_tokens": 15500, "total_output_tokens": 1200, "context_window_size": 200000, "used_percentage": 8, "remaining_percentage": 92},
+  "exceeds_200k_tokens": false,
+  "vim": {"mode": "NORMAL"}` + rl + `
+}`
+}
+
+func TestRunStatusLine(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("COLUMNS", "")
+	tests := []struct {
+		name  string
+		stdin string
+		cache string
+		args  []string
+		want  string
+	}{
+		{"rate limits without a cache", statusLineJSON(true), "", nil, "5h 23% 4h10m · wk 41%\n"},
+		{"rate limits replace the cache", statusLineJSON(true), lineCache, nil, "5h 23% 4h10m · wk 41%\n"},
+		{"scoped from the cache", statusLineJSON(true), lineCache, []string{"--scoped", "warn"}, "5h 23% 4h10m · wk 41% · fable 62%\n"},
+		{"no rate limits", statusLineJSON(false), lineCache, nil, "5h 5% · wk 2%\n"},
+		{"only seven_day", `{"rate_limits":{"seven_day":{"used_percentage":41.2}}}`, lineCache, nil, "5h 5% · wk 41%\n"},
+		{"null window", `{"rate_limits":{"five_hour":null,"seven_day":{"used_percentage":null}}}`, lineCache, nil, "5h 5% · wk 2%\n"},
+		{"empty", "", lineCache, nil, "5h 5% · wk 2%\n"},
+		{"truncated", `{"rate_limits":{"five_hour":{"used_perc`, lineCache, nil, "5h 5% · wk 2%\n"},
+		{"wrong types", `{"rate_limits":{"five_hour":{"used_percentage":"23.5","resets_at":"soon"}}}`, lineCache, nil, "5h 5% · wk 2%\n"},
+		{"not an object", `[1,2]`, lineCache, nil, "5h 5% · wk 2%\n"},
+		{"binary", "\x00\xff\x1b[31m", lineCache, nil, "5h 5% · wk 2%\n"},
+		{"nothing at all", "null", "", nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeCache(t, tt.cache, 0)
+			if tt.cache == "" {
+				os.Remove(path)
+			}
+			setStdin(t, tt.stdin)
+			stubRefresh(t)
+			var out, errOut bytes.Buffer
+			if code := run(append([]string{"--statusline"}, tt.args...), &out, &errOut); code != 0 || out.String() != tt.want {
+				t.Errorf("exit %d, stdout %q, want %q; stderr %q", code, out.String(), tt.want, errOut.String())
+			}
+		})
+	}
+}
+
+func TestRunLineWithoutUsableCache(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("LocalAppData", "")
+	if f := newFetcher(""); f.CacheFile != "" {
+		t.Fatalf("CacheFile = %q, want none", f.CacheFile)
+	}
+	calls := stubRefresh(t)
+	for _, tt := range []struct {
+		args  []string
+		stdin string
+		want  string
+	}{
+		{[]string{"--line"}, "", ""},
+		{[]string{"--statusline"}, "", ""},
+		{[]string{"--statusline", "--scoped", "always"}, statusLineJSON(true), "5h 23% 4h10m · wk 41%\n"},
+	} {
+		setStdin(t, tt.stdin)
+		var out, errOut bytes.Buffer
+		if code := run(tt.args, &out, &errOut); code != 0 || out.String() != tt.want || errOut.Len() != 0 {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q, want %q", tt.args, code, out.String(), errOut.String(), tt.want)
+		}
+	}
+	if len(*calls) != 0 {
+		t.Errorf("%d refreshes, want none, since Get would refuse to fetch", len(*calls))
+	}
+}
+
+func TestRunStatusLineAfterReset(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	past, future := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339), time.Now().Add(48*time.Hour).UTC().Format(time.RFC3339)
+	writeCache(t, `{"limits":[
+		{"kind":"session","percent":95,"resets_at":"`+past+`"},
+		{"kind":"weekly_all","percent":2,"resets_at":"`+future+`"},
+		{"kind":"weekly_scoped","percent":62,"resets_at":"`+past+`","scope":{"model":{"display_name":"Fable"}}}
+	]}`, 0)
+	stubRefresh(t)
+	var out, errOut bytes.Buffer
+	if run([]string{"--line", "--scoped", "always"}, &out, &errOut); out.String() != "5h ? · wk 2% · fable ?\n" {
+		t.Errorf("--line: stdout %q, want the reset limits as unknown", out.String())
+	}
+	setStdin(t, `{"rate_limits":{"seven_day":{"used_percentage":41.2}}}`)
+	out.Reset()
+	if run([]string{"--statusline", "--scoped", "always"}, &out, &errOut); out.String() != "wk 41%\n" {
+		t.Errorf("--statusline: stdout %q, want only the live weekly limit", out.String())
+	}
+}
+
+func TestRunStatusLineSkipsCacheWhenStdinHasEverything(t *testing.T) {
+	path := writeCache(t, lineCache, time.Hour)
+	setStdin(t, statusLineJSON(true))
+	calls := stubRefresh(t)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--statusline"}, &out, &errOut); code != 0 || strings.Contains(out.String(), "?") || len(*calls) != 0 {
+		t.Errorf("exit %d, stdout %q, %d refreshes, want the stdin limits and no refresh", code, out.String(), len(*calls))
+	}
+	setStdin(t, statusLineJSON(true))
+	if run([]string{"--statusline", "--scoped", "always"}, &out, &errOut); len(*calls) != 1 {
+		t.Errorf("--scoped always: %d refreshes, want 1 for the stale per-model limits", len(*calls))
+	}
+	if _, err := os.Stat(path + ".failed"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("--statusline fetched in the foreground: %v", err)
+	}
+}
+
+func TestRunStatusLineFitsColumns(t *testing.T) {
+	writeCache(t, lineCache, 0)
+	for cols, want := range map[string]string{
+		"":    "5h 23% 4h10m · wk 41% · fable 62%",
+		"80":  "5h 23% 4h10m · wk 41% · fable 62%",
+		"37":  "5h 23% 4h10m · wk 41% · fable 62%",
+		"36":  "5h 23% · wk 41% · fable 62%",
+		"31":  "5h 23% · wk 41% · fable 62%",
+		"30":  "5h 23% · wk 41%",
+		"18":  "5h 23%",
+		"10":  "5h 23%",
+		"9":   "",
+		"4":   "",
+		"1":   "",
+		"0":   "5h 23% 4h10m · wk 41% · fable 62%",
+		"abc": "5h 23% 4h10m · wk 41% · fable 62%",
+	} {
+		t.Setenv("COLUMNS", cols)
+		for _, noColor := range []string{"1", ""} {
+			t.Setenv("NO_COLOR", noColor)
+			setStdin(t, statusLineJSON(true))
+			var out, errOut bytes.Buffer
+			if code := run([]string{"--statusline", "--scoped", "always"}, &out, &errOut); code != 0 {
+				t.Fatalf("exit %d", code)
+			}
+			switch {
+			case want == "" && out.Len() != 0:
+				t.Errorf("COLUMNS=%s: got %q, want nothing", cols, out.String())
+			case noColor != "" && want != "" && out.String() != want+"\n":
+				t.Errorf("COLUMNS=%s: got %q, want %q", cols, out.String(), want)
+			case noColor == "" && want != "" && !strings.Contains(out.String(), "\x1b["):
+				t.Errorf("COLUMNS=%s: no color in %q", cols, out.String())
+			}
+		}
 	}
 }
