@@ -51,6 +51,7 @@ jobs:
       - run: go test -race ./...
 
   tmux-plugin:
+    name: tmux-plugin (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       matrix:
