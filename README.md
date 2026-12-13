@@ -90,7 +90,7 @@ Option values must not contain `'`. The segment only sets foreground colors, so 
 
 **403 Forbidden.** The token was refused for usage data. With `CLAUDE_CODE_OAUTH_TOKEN` this may mean that token cannot read usage at all; unset it to use Claude Code's own login.
 
-**429 Too Many Requests.** The usage API is rate limiting you. The message says when to retry, from the API's `Retry-After` or claude-usage's own backoff, and cached data is shown meanwhile.
+**429 Too Many Requests.** The usage API is rate limiting you, and cached data is shown meanwhile. The message says when to retry if the API sent `Retry-After` or `--max-age` is nonzero (5m with `--tmux`), and runs with a nonzero `--max-age` wait until then. A plain terminal run calls the API every time.
 
 **No plan limits reported.** The API answered but listed no limits for this login, so there is nothing to draw.
 
