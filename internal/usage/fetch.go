@@ -109,22 +109,28 @@ func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 }
 
 func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, error) {
+	token, err := f.Token()
+	if err != nil {
+		return nil, err
+	}
+	// A new token, such as one Claude Code just refreshed, starts afresh.
+	id := tokenID(token)
 	fl, ok := f.readFailure()
+	if ok && fl.Token != id {
+		fl, ok = failure{}, false
+	}
 	if now := time.Now(); ok && (now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)) {
 		return nil, errors.New(fl.Err)
 	}
-	body, retryAfter, err := f.fetch(ctx)
+	body, retryAfter, err := f.fetch(ctx, token)
 	if err == nil {
 		f.writeCache(body)
 		f.clearFailure()
 		return body, nil
 	}
-	if retryAfter < 0 {
-		return nil, err
-	}
 	// Runs without maxAge ignore the backoff, so they leave its count alone.
 	now := time.Now()
-	next := failure{Until: fl.Until, Count: fl.Count}
+	next := failure{Until: fl.Until, Count: fl.Count, Token: id}
 	if retryAfter > 0 {
 		next.RetryAfter = now.Add(retryAfter)
 	}
@@ -213,16 +219,10 @@ func (f *Fetcher) lock(ctx context.Context) (func(), error) {
 	}
 }
 
-// fetch returns retryAfter < 0 when it failed before sending a request, so
-// that a missing login is not throttled.
-func (f *Fetcher) fetch(ctx context.Context) (body []byte, retryAfter time.Duration, err error) {
-	token, err := f.Token()
-	if err != nil {
-		return nil, -1, err
-	}
+func (f *Fetcher) fetch(ctx context.Context, token string) (body []byte, retryAfter time.Duration, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
 	if err != nil {
-		return nil, -1, err
+		return nil, 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
@@ -287,6 +287,13 @@ type failure struct {
 	RetryAfter time.Time `json:"retry_after,omitzero"`
 	Err        string    `json:"error"`
 	Count      int       `json:"count"`
+	// Token identifies the token that failed, without revealing it.
+	Token string `json:"token"`
+}
+
+func tokenID(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:8])
 }
 
 func (f *Fetcher) failureFile() string {

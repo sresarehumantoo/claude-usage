@@ -574,3 +574,33 @@ func TestGetAlwaysHonorsRetryAfter(t *testing.T) {
 		t.Errorf("server called %d times, want 1", n)
 	}
 }
+
+func TestGetNewTokenIgnoresFailure(t *testing.T) {
+	const secret = "sk-ant-oat01-secret"
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+secret {
+			http.Error(w, "nope", http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(okBody))
+	})
+	f.Token = func() (string, error) { return secret, nil }
+	f.Get(context.Background(), time.Minute)
+	f.Get(context.Background(), time.Minute)
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("server called %d times with the same token, want 1", n)
+	}
+	raw, err := os.ReadFile(f.failureFile())
+	if err != nil || strings.Contains(string(raw), secret) || !strings.Contains(string(raw), tokenID(secret)) {
+		t.Fatalf("failure marker %s, %v; want the token's ID and not the token", raw, err)
+	}
+
+	f.Token = func() (string, error) { return "sk-ant-oat01-refreshed", nil }
+	snap, err := f.Get(context.Background(), time.Minute)
+	if err != nil || string(snap.Body) != okBody || calls.Load() != 2 {
+		t.Errorf("got %q, %v after %d calls; want a fetch with the new token", snap.Body, err, calls.Load())
+	}
+	if _, ok := f.readFailure(); ok {
+		t.Error("failure marker left after success")
+	}
+}

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -122,15 +124,16 @@ func TestRunTmuxWithoutLoginPrintsNothing(t *testing.T) {
 
 // writeCache seeds the response cache. To keep run from calling the API, pass
 // a --max-age longer than age, or call writeFailure and pass any --max-age.
+const testToken = "sk-ant-oat01-test"
+
 func writeCache(t *testing.T, body string, age time.Duration) string {
 	t.Helper()
-	const token = "sk-ant-oat01-test"
 	dir := t.TempDir()
-	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
 	t.Setenv("XDG_CACHE_HOME", dir)
 	t.Setenv("HOME", dir)
 	t.Setenv("LocalAppData", dir)
-	path := usage.CacheFile("token:" + token)
+	path := usage.CacheFile("token:" + testToken)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +149,8 @@ func writeCache(t *testing.T, body string, age time.Duration) string {
 
 func writeFailure(t *testing.T, cache, msg string) {
 	t.Helper()
-	b := fmt.Sprintf(`{"until":%q,"error":%q,"count":1}`, time.Now().Add(time.Hour).Format(time.RFC3339), msg)
+	sum := sha256.Sum256([]byte(testToken))
+	b := fmt.Sprintf(`{"until":%q,"error":%q,"count":1,"token":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339), msg, hex.EncodeToString(sum[:8]))
 	if err := os.WriteFile(cache+".failed", []byte(b), 0o600); err != nil {
 		t.Fatal(err)
 	}
