@@ -17,6 +17,7 @@ import (
 var (
 	ErrNoLogin = errors.New("no Claude subscription login found (API key users have no plan limits)")
 	ErrExpired = errors.New("access token expired; start `claude` once to refresh it")
+	errNoHome  = errors.New("no home directory to find .claude in; set CLAUDE_CONFIG_DIR or --config-dir")
 )
 
 const keychainService = "Claude Code-credentials"
@@ -34,15 +35,18 @@ var (
 	}
 )
 
-// ConfigDir returns override, with a leading ~ expanded, or else
-// CLAUDE_CONFIG_DIR, or "" when neither is set and Claude Code uses its
-// default.
+// ConfigDir returns override, with a leading ~ expanded when the home
+// directory is known, or else CLAUDE_CONFIG_DIR, or "" when neither is set and
+// Claude Code uses its default.
 func ConfigDir(override string) string {
 	if override == "" {
 		return os.Getenv("CLAUDE_CONFIG_DIR")
 	}
 	if override == "~" || strings.HasPrefix(override, "~") && os.IsPathSeparator(override[1]) {
-		home, _ := os.UserHomeDir()
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return override
+		}
 		if runtime.GOOS == "windows" {
 			return filepath.Join(home, override[1:])
 		}
@@ -52,12 +56,16 @@ func ConfigDir(override string) string {
 	return override
 }
 
-// CredentialsDir is the directory holding .credentials.json for configDir.
+// CredentialsDir is the directory holding .credentials.json for configDir, or
+// "" for the default when the home directory is unknown.
 func CredentialsDir(configDir string) string {
 	if configDir != "" {
 		return configDir
 	}
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
 	return filepath.Join(home, ".claude")
 }
 
@@ -76,8 +84,16 @@ func KeychainService(configDir string) string {
 // ConfigDir), falling back to the Keychain on macOS. It never refreshes the
 // token: that would rotate the refresh token out from under Claude Code.
 func LoadCredentials(configDir string, now time.Time) (Credentials, error) {
-	path := filepath.Join(CredentialsDir(configDir), ".credentials.json")
-	data, err := os.ReadFile(path)
+	dir := CredentialsDir(configDir)
+	if dir == "" && goos != "darwin" {
+		return Credentials{}, errNoHome
+	}
+	path := filepath.Join(dir, ".credentials.json")
+	var data []byte
+	err := os.ErrNotExist
+	if dir != "" {
+		data, err = os.ReadFile(path)
+	}
 	if errors.Is(err, os.ErrNotExist) && goos == "darwin" {
 		service := KeychainService(configDir)
 		data, err = readKeychain(service)

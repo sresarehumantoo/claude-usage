@@ -147,3 +147,35 @@ func TestLoadCredentialsKeychainService(t *testing.T) {
 		t.Errorf("default dir asked for %q", asked)
 	}
 }
+
+func TestLoadCredentialsWithoutHome(t *testing.T) {
+	oldGOOS, oldRead := goos, readKeychain
+	t.Cleanup(func() { goos, readKeychain = oldGOOS, oldRead })
+	readKeychain = func(service string) ([]byte, error) {
+		return []byte(`{"claudeAiOauth":{"accessToken":"tok"}}`), nil
+	}
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir(".claude", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(".claude", ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"cwd"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := CredentialsDir(""); got != "" {
+		t.Errorf("CredentialsDir(\"\") = %q, want \"\"", got)
+	}
+	if got := ConfigDir("~/.claude-work"); got != "~/.claude-work" {
+		t.Errorf("ConfigDir(~/.claude-work) = %q, want it unexpanded", got)
+	}
+
+	goos = "linux"
+	if c, err := LoadCredentials("", time.Now()); !errors.Is(err, errNoHome) {
+		t.Errorf("got %q, %v; want errNoHome, not the login in the working directory", c.AccessToken, err)
+	}
+	goos = "darwin"
+	if c, err := LoadCredentials("", time.Now()); err != nil || c.AccessToken != "tok" {
+		t.Errorf("got %q, %v; want the default Keychain item", c.AccessToken, err)
+	}
+}
