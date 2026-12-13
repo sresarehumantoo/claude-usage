@@ -374,3 +374,17 @@ func TestCacheFileIsPerAccount(t *testing.T) {
 		t.Error("cache path is not stable")
 	}
 }
+
+func TestCacheFileWithoutCacheDir(t *testing.T) {
+	for _, v := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
+		t.Setenv(v, "")
+	}
+	if got := CacheFile("/home/a/.claude"); got != "" {
+		t.Errorf("CacheFile = %q, want caching off", got)
+	}
+	t.Setenv("HOME", "relative")
+	t.Setenv("LocalAppData", "relative")
+	if got := CacheFile("/home/a/.claude"); got != "" {
+		t.Errorf("CacheFile = %q with a relative home, want caching off", got)
+	}
+}

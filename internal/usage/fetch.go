@@ -40,8 +40,8 @@ type Snapshot struct {
 // two logins never see each other's numbers.
 func CacheFile(account string) string {
 	dir, err := os.UserCacheDir()
-	if err != nil {
-		dir = os.TempDir()
+	if err != nil || !filepath.IsAbs(dir) {
+		return ""
 	}
 	sum := sha256.Sum256([]byte(account))
 	return filepath.Join(dir, "claude-usage", "usage-"+hex.EncodeToString(sum[:6])+".json")
