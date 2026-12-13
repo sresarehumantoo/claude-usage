@@ -137,7 +137,10 @@ func TestTmuxScoped(t *testing.T) {
 		{"tmux syntax in name", body(scopedLimit("#(touch /tmp/x)#[fg=red]Opus", "12", "")), ScopedAlways,
 			"#[fg=d]touch-tmpxfgredopus #[fg=g]12%"},
 		{"name with nothing safe", body(scopedLimit("#[]#()", "12", "")), ScopedAlways, "#[fg=d]scoped #[fg=g]12%"},
-		{"name with spaces", body(scopedLimit("Claude Opus 4.5", "12", "")), ScopedAlways, "#[fg=d]claude-opus-45 #[fg=g]12%"},
+		{"claude and version dropped", body(scopedLimit("Claude Opus 4.5", "12", "")), ScopedAlways, "#[fg=d]opus #[fg=g]12%"},
+		{"multi-word name", body(scopedLimit("Claude Opus Max 4", "12", "")), ScopedAlways, "#[fg=d]opus-max #[fg=g]12%"},
+		{"name that is only claude", body(scopedLimit("Claude", "12", "")), ScopedAlways, "#[fg=d]claude #[fg=g]12%"},
+		{"name that is only a version", body(scopedLimit("4.5", "12", "")), ScopedAlways, "#[fg=d]45 #[fg=g]12%"},
 	}
 	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
 	for _, tt := range tests {
