@@ -522,3 +522,51 @@ func TestGetStripsControlCharactersFromErrors(t *testing.T) {
 		t.Errorf("replayed marker: err = %q", err)
 	}
 }
+
+func TestGetWithoutMaxAgeKeepsBackoffCount(t *testing.T) {
+	for _, retryAfter := range []string{"", "1200"} {
+		f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+			if retryAfter != "" {
+				w.Header().Set("Retry-After", retryAfter)
+			}
+			http.Error(w, "down", http.StatusServiceUnavailable)
+		})
+		f.Get(context.Background(), time.Minute)
+		before, _ := f.readFailure()
+		for i := 0; i < 5; i++ {
+			f.Get(context.Background(), 0)
+		}
+		after, ok := f.readFailure()
+		if !ok || after.Count != 1 || after.Until.Before(before.Until) {
+			t.Errorf("Retry-After %q: failure %+v after terminal runs, was %+v; want count 1 and no shorter wait", retryAfter, after, before)
+		}
+
+		after.Until = time.Now().Add(-time.Second)
+		f.writeFailure(after)
+		f.Get(context.Background(), time.Minute)
+		fl, _ := f.readFailure()
+		want := 2 * time.Minute
+		if retryAfter != "" {
+			want = 20 * time.Minute
+		}
+		if wait := time.Until(fl.Until); fl.Count != 2 || wait > want || wait < want-5*time.Second {
+			t.Errorf("Retry-After %q: next failure %+v, want count 2 and a wait of %v", retryAfter, fl, want)
+		}
+	}
+}
+
+func TestGetWithoutMaxAgeRecordsRetryAfter(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "600")
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	})
+	f.Get(context.Background(), 0)
+	fl, ok := f.readFailure()
+	if wait := time.Until(fl.Until); !ok || fl.Count != 0 || wait < 9*time.Minute {
+		t.Fatalf("failure = %+v, %v; want count 0 and a wait of about 10m", fl, ok)
+	}
+	f.Get(context.Background(), time.Minute)
+	if n := calls.Load(); n != 1 {
+		t.Errorf("server called %d times, want 1", n)
+	}
+}

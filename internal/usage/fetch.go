@@ -114,21 +114,34 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 		return nil, errors.New(fl.Err)
 	}
 	body, retryAfter, err := f.fetch(ctx)
-	if err != nil {
-		if retryAfter >= 0 {
-			n := fl.Count + 1
-			now := time.Now()
-			until := now.Add(max(backoff(maxAge, n), retryAfter))
-			if until.After(now) {
-				err = fmt.Errorf("%w; retry after %s", err, ShortTime(until, now))
-			}
-			f.writeFailure(failure{Until: until, Err: stripControl(err.Error()), Count: n})
-		}
+	if err == nil {
+		f.writeCache(body)
+		f.clearFailure()
+		return body, nil
+	}
+	if retryAfter < 0 {
 		return nil, err
 	}
-	f.writeCache(body)
-	f.clearFailure()
-	return body, nil
+	// Runs without maxAge ignore the backoff, so they leave its count alone,
+	// but a wait the server asked for still applies to the runs that honor it.
+	now := time.Now()
+	next := failure{Until: fl.Until, Count: fl.Count}
+	retryAt := now.Add(retryAfter)
+	if maxAge > 0 {
+		next.Count++
+		next.Until = now.Add(max(backoff(maxAge, next.Count), retryAfter))
+		retryAt = next.Until
+	} else if retryAt.After(next.Until) {
+		next.Until = retryAt
+	}
+	if retryAt.After(now) {
+		err = fmt.Errorf("%w; retry after %s", err, ShortTime(retryAt, now))
+	}
+	if maxAge > 0 || retryAfter > 0 {
+		next.Err = stripControl(err.Error())
+		f.writeFailure(next)
+	}
+	return nil, err
 }
 
 // ShortTime formats t in now's location as 15:04, adding the date when t is
