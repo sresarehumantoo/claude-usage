@@ -17,6 +17,8 @@ import (
 
 const DefaultURL = "https://api.anthropic.com/api/oauth/usage"
 
+const maxBody = 1 << 20
+
 type Fetcher struct {
 	URL    string
 	Client *http.Client
@@ -205,7 +207,7 @@ func (f *Fetcher) fetch(ctx context.Context) (body []byte, retryAfter time.Durat
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err = io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -304,7 +306,10 @@ func readFile(name string) ([]byte, time.Time, error) {
 	if err != nil {
 		return nil, time.Time{}, err
 	}
-	b, err := io.ReadAll(file)
+	b, err := io.ReadAll(io.LimitReader(file, maxBody+1))
+	if err == nil && len(b) > maxBody {
+		err = fmt.Errorf("%s is larger than %d bytes", name, maxBody)
+	}
 	return b, st.ModTime(), err
 }
 

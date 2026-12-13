@@ -438,3 +438,21 @@ func TestGetDoesNotFollowSymlinks(t *testing.T) {
 		})
 	}
 }
+
+func TestGetIgnoresOversizedCache(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	if err := os.MkdirAll(filepath.Dir(f.CacheFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	big := `{"limits":[],"pad":"` + strings.Repeat("x", maxBody) + `"}`
+	if err := os.WriteFile(f.CacheFile, []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.readCache(); err == nil {
+		t.Error("read an oversized cache")
+	}
+	snap, err := f.Get(context.Background(), time.Hour)
+	if err != nil || string(snap.Body) != okBody || calls.Load() != 1 {
+		t.Errorf("got %d bytes, %v; want a fresh fetch", len(snap.Body), err)
+	}
+}
