@@ -92,7 +92,7 @@ binary() {
 }
 
 main() {
-    local bin match cmd scoped segment opt value new before config_dir max_age warn crit
+    local bin match cmd scoped segment opt value new before config_dir source_cmd show pane='' max_age warn crit
     local duration='^(0|([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+)$' number='^[0-9]+(\.[0-9]+)?$'
     bin=$(binary)
     if [[ -z "$bin" ]]; then
@@ -131,12 +131,22 @@ main() {
     if [[ -n "$config_dir" ]]; then
         cmd+=" --config-dir $(job_arg "$config_dir")"
     fi
+    source_cmd=$(option @claude-usage-source-command "")
+    if [[ -n "$source_cmd" ]]; then
+        cmd+=" --source-command $(job_arg "$source_cmd")"
+    fi
     if ! balanced "$cmd"; then
-        tmux display-message "claude-usage: parentheses in the binary path, colors and config dir must be balanced"
+        tmux display-message "claude-usage: parentheses in the binary path, colors, config dir and source command must be balanced"
         return
     fi
 
-    segment="#{?#{m/r:$match,#{pane_current_command}},#($(escape_cond "$cmd"))$(escape_text "$(option @claude-usage-suffix ' ')"),}"
+    show="#{m/r:$match,#{pane_current_command}}"
+    if [[ -n "$source_cmd" ]]; then
+        # Added after escaping, which would break its closing brace.
+        pane=' --pane #{pane_id}'
+        show="#{?#{@claude-usage-source},1,$show}"
+    fi
+    segment="#{?$show,#($(escape_cond "$cmd")$pane)$(escape_text "$(option @claude-usage-suffix ' ')"),}"
 
     before=$(option @claude-usage-insert-before "")
     value=$(tmux show-option -gqv status-right)

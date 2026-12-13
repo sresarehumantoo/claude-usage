@@ -50,6 +50,8 @@ claude-usage --statusline  # the same for Claude Code's statusLine
 | `--ok-color`, `--warn-color`, `--crit-color`, `--dim-color` | `green`, `yellow`, `red`, `colour244` | tmux colors for `--tmux` |
 | `--scoped` | `off` | per-model weekly limits in `--tmux`, `--line` and `--statusline`: `off`, `warn` (only from `--warn`) or `always` |
 | `--config-dir` | `$CLAUDE_CONFIG_DIR` or `~/.claude` | Claude Code config directory of the account to show, see [Credentials](#credentials) |
+| `--source-command` | | shell command that prints the usage JSON, as `--json` does, to use instead of the API, see [Claude Code on another machine](#claude-code-on-another-machine) |
+| `--pane` | | with `--tmux` and `--source-command`: use the command only while this tmux pane has `@claude-usage-source` set |
 | `--version` | | print the version |
 
 Color in the terminal follows `NO_COLOR` and is off when output is not a terminal. To fit the terminal width (or `COLUMNS` when output is not a terminal), the bars shrink, then the reset dates go, then the bars; very narrow terminals still wrap. `claude-usage --help` also lists the environment variables and exit codes: 0 when usage was shown, even from the cache after a failed fetch; 1 when there is nothing to show; 2 for invalid flags.
@@ -102,11 +104,55 @@ The plugin uses `@claude-usage-bin` if it is set. Otherwise it uses `bin/claude-
 | `@claude-usage-suffix` | a space | text after the segment |
 | `@claude-usage-insert-before` | | instead of the placeholder, insert the segment before the first occurrence of this text in `status-right` |
 | `@claude-usage-config-dir` | | Claude Code config directory of the account to show, passed as `--config-dir` |
+| `@claude-usage-source-command` | | command that prints the usage of a pane's remote session, see [Claude Code on another machine](#claude-code-on-another-machine) |
 | `@claude-usage-bin` | | use this binary, without building `bin/claude-usage` |
 
 tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment shows that one account in every pane, whichever account each pane's Claude Code uses.
 
-`@claude-usage-max-age` must be a duration like `5m` or `1h30m`, `@claude-usage-warn` and `-crit` must be numbers, `@claude-usage-scoped` must be `off`, `warn` or `always`, and parentheses in the binary path, colors and config directory must be balanced. Otherwise the plugin shows a message when it loads and leaves the segment out. `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. tmux does not expand `#(...)`, `#{...}` or short aliases like `#H` in `@claude-usage-match` and `@claude-usage-suffix`, but `#[...]` styles in the suffix apply. tmux still runs `%` sequences in option values through strftime, so avoid `%` in them. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the foreground of `status-right-style` (or `status-left-style`). To keep an inline color after the segment, repeat it after the placeholder, as in `#[fg=blue]#{claude_usage}#[fg=blue]%R`.
+### Claude Code on another machine
+
+When Claude Code runs over ssh, mosh or similar, the pane's command is `ssh`, and the usage that matters is that of the remote login. tmux cannot see either, so whatever opens the connection marks the pane, and a command you choose fetches the usage:
+
+- `@claude-usage-source`, a pane option, says the pane is showing a remote session. Its value, at most 128 letters, digits and `._@:/+=-`, is yours to define, for example the host.
+- `@claude-usage-source-command` runs with `sh` and that value as `$1`, and prints the usage JSON, which `claude-usage --json` prints on the remote.
+
+While the pane option is set, the segment shows whatever the pane's command is, with that command's data, cached and backed off like the API, one cache per value. While it is unset, the segment works as before. The command's stdin is empty, so use a login that does not prompt, and keep `--max-age` off on the remote side: the local cache already limits how often the command runs.
+
+With claude-usage installed on the remote:
+
+```tmux
+set -g @claude-usage-source-command 'ssh -o BatchMode=yes -o ConnectTimeout=5 "$1" claude-usage --json'
+```
+
+and a wrapper in your shell to connect with, here for `cssh HOST [ssh arguments]`:
+
+```sh
+cssh() {
+    [ -n "$TMUX" ] && tmux set -p -t "$TMUX_PANE" @claude-usage-source "$1"
+    ssh "$@"
+    local rc=$?
+    [ -n "$TMUX" ] && tmux set -pu -t "$TMUX_PANE" @claude-usage-source
+    return $rc
+}
+```
+
+The command runs in a non-login shell on the remote, so if `claude-usage` is not on that `PATH`, give its full path. For a remote with several Claude accounts, put the account in the value and pick it apart in a script, since tmux runs `%` in option values through strftime:
+
+```sh
+#!/bin/sh
+# claude-usage-remote HOST[/CONFIG-DIR], with CONFIG-DIR relative to the remote home
+host=${1%%/*}
+dir=${1#"$host"}
+exec ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" claude-usage --json ${dir:+--config-dir "${dir#/}"}
+```
+
+```tmux
+set -g @claude-usage-source-command '~/bin/claude-usage-remote "$1"'
+```
+
+A wrapper killed before it unsets the option leaves the segment on until the pane closes; `tmux set -pu @claude-usage-source` clears it.
+
+`@claude-usage-max-age` must be a duration like `5m` or `1h30m`, `@claude-usage-warn` and `-crit` must be numbers, `@claude-usage-scoped` must be `off`, `warn` or `always`, and parentheses in the binary path, colors, config directory and source command must be balanced. Otherwise the plugin shows a message when it loads and leaves the segment out. `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. tmux does not expand `#(...)`, `#{...}` or short aliases like `#H` in `@claude-usage-match` and `@claude-usage-suffix`, but `#[...]` styles in the suffix apply. tmux still runs `%` sequences in option values through strftime, so avoid `%` in them. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the foreground of `status-right-style` (or `status-left-style`). To keep an inline color after the segment, repeat it after the placeholder, as in `#[fg=blue]#{claude_usage}#[fg=blue]%R`.
 
 ## Prompts and status bars
 
