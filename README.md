@@ -82,7 +82,7 @@ The plugin uses `bin/claude-usage` in the plugin directory, building or rebuildi
 | `@claude-usage-insert-before` | | instead of the placeholder, insert the segment before the first occurrence of this text in `status-right` |
 | `@claude-usage-bin` | | use this binary instead |
 
-Option values must not contain `'`. An `@claude-usage-scoped` value other than `off`, `warn` or `always` shows a message when the plugin loads and leaves the segment out. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in.
+Option values must not contain `'`. An `@claude-usage-scoped` value other than `off`, `warn` or `always` shows a message when the plugin loads and leaves the segment out, and `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the `status-right-style` foreground.
 
 ## Development
 
