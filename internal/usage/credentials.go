@@ -18,6 +18,7 @@ var (
 	ErrNoLogin = errors.New("no Claude subscription login found (API key users have no plan limits)")
 	ErrExpired = errors.New("access token expired; start `claude` once to refresh it")
 	errNoHome  = errors.New("no home directory to find .claude in; set CLAUDE_CONFIG_DIR or --config-dir")
+	errNoItem  = errors.New("no such item")
 )
 
 const keychainService = "Claude Code-credentials"
@@ -31,9 +32,20 @@ type Credentials struct {
 var (
 	goos         = runtime.GOOS
 	readKeychain = func(service string) ([]byte, error) {
-		return exec.Command("security", "find-generic-password", "-s", service, "-w").Output()
+		out, err := exec.Command("security", "find-generic-password", "-s", service, "-w").Output()
+		return out, keychainError(err)
 	}
 )
+
+// keychainError maps exit status 44, errSecItemNotFound, to errNoItem, so
+// that a missing item reads as no login while a denied one stays an error.
+func keychainError(err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 44 {
+		return errNoItem
+	}
+	return err
+}
 
 // ConfigDir returns override, with a leading ~ expanded when the home
 // directory is known, or else CLAUDE_CONFIG_DIR, or "" when neither is set and
@@ -98,6 +110,9 @@ func LoadCredentials(configDir string, now time.Time) (Credentials, error) {
 		service := KeychainService(configDir)
 		data, err = readKeychain(service)
 		path = "the macOS Keychain (" + service + ")"
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errNoItem) {
+		return Credentials{}, fmt.Errorf("%w: reading %s: %w (log in with `claude` first)", ErrNoLogin, path, err)
 	}
 	if err != nil {
 		return Credentials{}, fmt.Errorf("reading %s: %w (log in with `claude` first)", path, err)

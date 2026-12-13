@@ -3,6 +3,7 @@ package usage
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -58,8 +59,40 @@ func TestLoadCredentialsMissingFile(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("falls back to the Keychain on macOS")
 	}
-	if _, err := LoadCredentials(t.TempDir(), time.Now()); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("err = %v, want not exist", err)
+	if _, err := LoadCredentials(t.TempDir(), time.Now()); !errors.Is(err, os.ErrNotExist) || !errors.Is(err, ErrNoLogin) {
+		t.Errorf("err = %v, want not exist and ErrNoLogin", err)
+	}
+}
+
+func TestLoadCredentialsKeychainErrors(t *testing.T) {
+	oldGOOS, oldRead := goos, readKeychain
+	t.Cleanup(func() { goos, readKeychain = oldGOOS, oldRead })
+	goos = "darwin"
+	denied := errors.New("exit status 51")
+	for _, c := range []struct {
+		err     error
+		noLogin bool
+	}{
+		{errNoItem, true},
+		{denied, false},
+	} {
+		readKeychain = func(string) ([]byte, error) { return nil, c.err }
+		_, err := LoadCredentials(t.TempDir(), time.Now())
+		if !errors.Is(err, c.err) || errors.Is(err, ErrNoLogin) != c.noLogin {
+			t.Errorf("Keychain error %v: err = %v, want ErrNoLogin %v", c.err, err, c.noLogin)
+		}
+	}
+}
+
+func TestKeychainError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	for code, want := range map[string]error{"44": errNoItem, "51": nil} {
+		err := keychainError(exec.Command("sh", "-c", "exit "+code).Run())
+		if want != nil && !errors.Is(err, want) || want == nil && (err == nil || errors.Is(err, errNoItem)) {
+			t.Errorf("exit %s: got %v", code, err)
+		}
 	}
 }
 

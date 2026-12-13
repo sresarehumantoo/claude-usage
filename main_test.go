@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -149,14 +150,28 @@ func TestRunTmuxWithoutLoginPrintsNothing(t *testing.T) {
 }
 
 func TestRunWithoutLoginIgnoresCache(t *testing.T) {
+	for _, creds := range []string{`{}`, ""} {
+		if creds == "" && runtime.GOOS == "darwin" {
+			continue
+		}
+		runWithoutLogin(t, creds)
+	}
+}
+
+// runWithoutLogin checks that an old cache is not shown when the credentials
+// file holds creds, or does not exist when creds is empty.
+func runWithoutLogin(t *testing.T, creds string) {
+	t.Helper()
 	dir, cache := t.TempDir(), t.TempDir()
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", dir)
 	t.Setenv("XDG_CACHE_HOME", cache)
 	t.Setenv("HOME", cache)
 	t.Setenv("LocalAppData", cache)
-	if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(`{}`), 0o600); err != nil {
-		t.Fatal(err)
+	if creds != "" {
+		if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(creds), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	path := usage.CacheFile(dir)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -173,7 +188,7 @@ func TestRunWithoutLoginIgnoresCache(t *testing.T) {
 		var out, errOut bytes.Buffer
 		code := run(args, &out, &errOut)
 		if out.Len() != 0 || len(args) == 0 && code != 1 {
-			t.Errorf("%v: exit %d, stdout %q, want nothing", args, code, out.String())
+			t.Errorf("credentials %q, %v: exit %d, stdout %q, want nothing", creds, args, code, out.String())
 		}
 	}
 }
