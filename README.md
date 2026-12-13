@@ -86,10 +86,9 @@ The plugin uses `bin/claude-usage` in the plugin directory, building or rebuildi
 | `@claude-usage-config-dir` | | Claude Code config directory of the account to show, passed as `--config-dir` |
 | `@claude-usage-bin` | | use this binary instead |
 
-Option values must not contain `'`. An `@claude-usage-scoped` value other than `off`, `warn` or `always` shows a message when the plugin loads and leaves the segment out, and `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the `status-right-style` foreground.
 tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment shows that one account in every pane, whichever account each pane's Claude Code uses.
 
-Option values must not contain `'`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in.
+Option values must not contain `'`. An `@claude-usage-scoped` value other than `off`, `warn` or `always` shows a message when the plugin loads and leaves the segment out, and `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the `status-right-style` foreground.
 
 ## Development
 

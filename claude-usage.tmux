@@ -58,8 +58,7 @@ binary() {
 }
 
 main() {
-    local bin match cmd scoped segment opt value new before
-    local bin match cmd segment opt value new before config_dir
+    local bin match cmd scoped segment opt value new before config_dir
     bin=$(binary)
     if [[ -z "$bin" ]]; then
         tmux display-message "claude-usage: binary not found; run 'make install' in the plugin dir or set @claude-usage-bin"
