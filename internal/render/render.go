@@ -69,10 +69,16 @@ func Remaining(d time.Duration) string {
 }
 
 // scopeLabel keeps only [a-z0-9-] because tmux interprets #[...] and #(...)
-// in the segment, and the name comes from a cache file others could edit.
-// It drops "claude" and version numbers so "Claude Opus 4.5" becomes "opus".
+// in the segment, and the name comes from an undocumented API. It drops
+// "claude", version numbers and parentheticals, so "Claude Opus 4.5" becomes
+// "opus".
 func scopeLabel(name string) string {
-	words := strings.Fields(strings.ToLower(name))
+	if i := strings.IndexByte(name, '('); i >= 0 {
+		name = name[:i]
+	}
+	words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
 	var kept []string
 	for _, w := range words {
 		if w != "claude" && !strings.ContainsAny(w, "0123456789") {
@@ -82,12 +88,7 @@ func scopeLabel(name string) string {
 	if len(kept) == 0 {
 		kept = words
 	}
-	return strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {
-			return r
-		}
-		return -1
-	}, strings.Join(kept, "-"))
+	return strings.Join(kept, "-")
 }
 
 func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool, now time.Time) string {

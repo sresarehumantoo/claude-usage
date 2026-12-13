@@ -117,7 +117,7 @@ func TestTmuxScoped(t *testing.T) {
 		want   string
 	}{
 		{"off hides critical", body(wk, scopedLimit("Fable", "90", reset)), ScopedOff, "#[fg=d]wk #[fg=g]4%"},
-		{"always shows low without reset", body(wk, scopedLimit("Fable", "12", reset)), ScopedAlways,
+		{"always shows low, never a reset time", body(wk, scopedLimit("Fable", "12", reset)), ScopedAlways,
 			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=g]12%"},
 		{"warn hides below threshold", body(wk, scopedLimit("Fable", "49", `,"percent_precise":49.9`+reset)), ScopedWarn,
 			"#[fg=d]wk #[fg=g]4%"},
@@ -135,12 +135,15 @@ func TestTmuxScoped(t *testing.T) {
 			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]scoped #[fg=g]7%"},
 		{"scoped only", body(scopedLimit("Fable", "60", "")), ScopedWarn, "#[fg=d]fable #[fg=y]60%"},
 		{"tmux syntax in name", body(scopedLimit("#(touch /tmp/x)#[fg=red]Opus", "12", "")), ScopedAlways,
-			"#[fg=d]touch-tmpxfgredopus #[fg=g]12%"},
+			"#[fg=d]scoped #[fg=g]12%"},
 		{"name with nothing safe", body(scopedLimit("#[]#()", "12", "")), ScopedAlways, "#[fg=d]scoped #[fg=g]12%"},
 		{"claude and version dropped", body(scopedLimit("Claude Opus 4.5", "12", "")), ScopedAlways, "#[fg=d]opus #[fg=g]12%"},
 		{"multi-word name", body(scopedLimit("Claude Opus Max 4", "12", "")), ScopedAlways, "#[fg=d]opus-max #[fg=g]12%"},
+		{"punctuation between words", body(scopedLimit("Opus - Max", "12", "")), ScopedAlways, "#[fg=d]opus-max #[fg=g]12%"},
+		{"parenthetical dropped", body(scopedLimit("Claude Sonnet 4.5 (1M context)", "12", "")), ScopedAlways, "#[fg=d]sonnet #[fg=g]12%"},
+		{"tmux syntax after a name", body(scopedLimit("Opus#[fg=red]", "12", "")), ScopedAlways, "#[fg=d]opus-fg-red #[fg=g]12%"},
 		{"name that is only claude", body(scopedLimit("Claude", "12", "")), ScopedAlways, "#[fg=d]claude #[fg=g]12%"},
-		{"name that is only a version", body(scopedLimit("4.5", "12", "")), ScopedAlways, "#[fg=d]45 #[fg=g]12%"},
+		{"name that is only a version", body(scopedLimit("4.5", "12", "")), ScopedAlways, "#[fg=d]4-5 #[fg=g]12%"},
 	}
 	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
 	for _, tt := range tests {
