@@ -268,8 +268,13 @@ func checkCacheDir(dir string, root *os.Root) error {
 	if err != nil {
 		return err
 	}
-	if li.Mode().Type() != os.ModeDir || !os.SameFile(fi, li) {
+	switch {
+	case li.Mode()&os.ModeSymlink != 0:
+		return fmt.Errorf("%s is a symlink", dir)
+	case li.Mode().Type() != os.ModeDir:
 		return fmt.Errorf("%s is not a directory", dir)
+	case !os.SameFile(fi, li):
+		return fmt.Errorf("%s was replaced while it was opened", dir)
 	}
 	return checkOwner(dir, fi)
 }

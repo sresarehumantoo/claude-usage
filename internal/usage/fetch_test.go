@@ -481,6 +481,9 @@ func TestGetRefusesSymlinkedCacheDir(t *testing.T) {
 		t.Skip("cannot create symlinks:", err)
 	}
 	snap, err := f.Get(context.Background(), time.Minute)
+	if snap.CacheErr == nil || !strings.Contains(snap.CacheErr.Error(), "is a symlink") {
+		t.Errorf("CacheErr = %v, want it to name the symlink", snap.CacheErr)
+	}
 	if err == nil || snap.Body != nil || snap.CacheErr == nil || calls.Load() != 0 {
 		t.Fatalf("got %q, %v, CacheErr %v after %d calls; want no fetch with max age", snap.Body, err, snap.CacheErr, calls.Load())
 	}
