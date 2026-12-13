@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -71,6 +72,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *asJSON {
+		if !json.Valid(snap.Body) {
+			fmt.Fprintf(stderr, "claude-usage: the cached response in %s is not valid JSON\n", f.CacheFile)
+			return 1
+		}
 		stdout.Write(snap.Body)
 		if snap.Body[len(snap.Body)-1] != '\n' {
 			fmt.Fprintln(stdout)

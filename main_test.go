@@ -76,6 +76,16 @@ func TestRunNoLimits(t *testing.T) {
 	}
 }
 
+func TestRunJSONRejectsInvalidCache(t *testing.T) {
+	for _, body := range []string{"", "\x1b]0;title\x07{}", `{"limits":`} {
+		writeCache(t, body, 0)
+		var out, errOut bytes.Buffer
+		if code := run([]string{"--json", "--max-age", "1h"}, &out, &errOut); code != 1 || out.Len() != 0 {
+			t.Errorf("%q: exit %d, stdout %q, want 1 and nothing", body, code, out.String())
+		}
+	}
+}
+
 func TestRunJSONWarnsWhenStale(t *testing.T) {
 	const body = `{"limits":[{"kind":"session","percent":5}]}`
 	path := writeCache(t, body, 2*time.Hour)
