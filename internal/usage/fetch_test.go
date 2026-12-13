@@ -15,6 +15,16 @@ import (
 	"unicode"
 )
 
+// TestMain points any request that bypasses the test servers at a dead proxy
+// before the first one, because net/http reads the proxy environment only
+// once per process.
+func TestMain(m *testing.M) {
+	os.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	os.Unsetenv("NO_PROXY")
+	os.Unsetenv("no_proxy")
+	os.Exit(m.Run())
+}
+
 const okBody = `{"limits":[{"kind":"session","percent":5}]}`
 
 func newTestFetcher(t *testing.T, handler http.HandlerFunc) (*Fetcher, *atomic.Int32) {
