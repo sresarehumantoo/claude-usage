@@ -19,7 +19,7 @@ With Go 1.26 or newer:
 go install github.com/sresarehumantoo/claude-usage@latest
 ```
 
-Or from a clone, `make install` builds it into `~/.local/bin` (set `PREFIX` to change that), and `make uninstall` removes it. Prebuilt binaries for Linux and macOS are on the releases page.
+Or from a clone, `make install` builds it into `~/.local/bin` (set `PREFIX` to change that), and `make uninstall` removes it. Prebuilt binaries for Linux, macOS and Windows (amd64 and arm64) are on the releases page.
 
 ### Verifying releases
 
