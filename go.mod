@@ -1,6 +1,6 @@
 module github.com/sresarehumantoo/claude-usage
 
-go 1.21
+go 1.26.0
 
 require golang.org/x/term v0.29.0
 

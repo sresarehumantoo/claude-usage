@@ -13,7 +13,7 @@ It uses the login Claude Code already has, and queries the same usage endpoint a
 
 ## Install
 
-With Go 1.21 or newer:
+With Go 1.26 or newer:
 
 ```sh
 go install github.com/sresarehumantoo/claude-usage@latest
