@@ -97,6 +97,9 @@ func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, now time.T
 	levelCodes := [3]string{"32", "33", "31"}
 
 	limits := u.AllLimits()
+	if len(limits) == 0 {
+		fmt.Fprintln(w, "No plan limits reported")
+	}
 	width := len("Extra usage")
 	for _, l := range limits {
 		width = max(width, len(Label(l)))

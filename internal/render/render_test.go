@@ -104,3 +104,16 @@ func TestTerminal(t *testing.T) {
 		t.Errorf("session bar has %d filled cells, want 8", n)
 	}
 }
+
+func TestTerminalNoLimits(t *testing.T) {
+	for body, want := range map[string]string{
+		`{"limits":[]}`: "No plan limits reported\n",
+		`{"limits":[],"extra_usage":{"is_enabled":false}}`: "No plan limits reported\nExtra usage  off\n",
+	} {
+		var buf bytes.Buffer
+		Terminal(&buf, parse(t, body), Thresholds{50, 80}, false, now)
+		if buf.String() != want {
+			t.Errorf("%s: got %q, want %q", body, buf.String(), want)
+		}
+	}
+}

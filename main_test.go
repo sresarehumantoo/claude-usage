@@ -2,8 +2,13 @@ package main
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sresarehumantoo/claude-usage/internal/usage"
 )
 
 func TestRunVersion(t *testing.T) {
@@ -31,5 +36,41 @@ func TestRunTmuxWithoutLoginPrintsNothing(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"--tmux"}, &out, &errOut); code != 0 || out.Len() != 0 {
 		t.Errorf("exit %d, stdout %q", code, out.String())
+	}
+}
+
+// writeCache seeds the response cache so run never calls the API: pass a
+// --max-age longer than age to use it as fresh.
+func writeCache(t *testing.T, body string, age time.Duration) string {
+	t.Helper()
+	const token = "sk-ant-oat01-test"
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+	t.Setenv("XDG_CACHE_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("LocalAppData", dir)
+	path := usage.CacheFile("token:" + token)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-age)
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestRunNoLimits(t *testing.T) {
+	writeCache(t, `{"limits":[]}`, 0)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--max-age", "1h"}, &out, &errOut); code != 0 || out.String() != "No plan limits reported\n" {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	if code := run([]string{"--tmux", "--max-age", "1h"}, &out, &errOut); code != 0 || out.Len() != 0 {
+		t.Errorf("tmux: exit %d, stdout %q", code, out.String())
 	}
 }
