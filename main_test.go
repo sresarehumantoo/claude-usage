@@ -88,6 +88,7 @@ func TestRunTmuxWithoutLoginPrintsNothing(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("LocalAppData", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	var out, errOut bytes.Buffer
 	if code := run([]string{"--tmux"}, &out, &errOut); code != 0 || out.Len() != 0 {
