@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -74,7 +75,7 @@ func TestRunHelp(t *testing.T) {
 	if strings.Contains(help, "-1ns") {
 		t.Errorf("help shows the internal --max-age default:\n%s", help)
 	}
-	for _, s := range []string{"(default 0, or 5m with --tmux or --line; --tmux uses at least 1m)", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "NO_COLOR", "COLUMNS", "Keychain", "Exit status"} {
+	for _, s := range []string{"(default 0, or 5m with --tmux, --line or --statusline; --tmux uses at least 1m)", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "NO_COLOR", "COLUMNS", "Keychain", "Exit status"} {
 		if !strings.Contains(help, s) {
 			t.Errorf("help lacks %q:\n%s", s, help)
 		}
@@ -344,6 +345,13 @@ func stubRefresh(t *testing.T) *[][]string {
 	return &calls
 }
 
+func setStdin(t *testing.T, s string) {
+	t.Helper()
+	old := stdin
+	t.Cleanup(func() { stdin = old })
+	stdin = strings.NewReader(s)
+}
+
 const lineCache = `{"limits":[
 	{"kind":"session","percent":5},
 	{"kind":"weekly_all","percent":2},
@@ -352,8 +360,9 @@ const lineCache = `{"limits":[
 
 func TestRunLineMaxAgeDefault(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
-	for _, mode := range []string{"--line"} {
+	for _, mode := range []string{"--line", "--statusline"} {
 		writeCache(t, lineCache, 2*time.Minute)
+		setStdin(t, "")
 		calls := stubRefresh(t)
 		var out, errOut bytes.Buffer
 		if code := run([]string{mode}, &out, &errOut); code != 0 || out.String() != "5h 5% · wk 2%\n" || len(*calls) != 0 {
@@ -454,3 +463,120 @@ func TestRunLineColor(t *testing.T) {
 		t.Errorf("NO_COLOR: stdout %q", out.String())
 	}
 }
+
+// statusLineJSON is the example from Claude Code's statusLine documentation,
+// with reset times relative to now.
+func statusLineJSON(rateLimits bool) string {
+	rl := ""
+	if rateLimits {
+		now := time.Now().Unix()
+		rl = fmt.Sprintf(`,
+  "rate_limits": {
+    "five_hour": {"used_percentage": 23.5, "resets_at": %d},
+    "seven_day": {"used_percentage": 41.2, "resets_at": %d},
+    "spend_limit": {"used_percentage": 62.8, "resets_at": %d, "used_usd": 314.12, "limit_usd": 500, "period": "monthly"}
+  }`, now+4*3600+10*60+10, now+6*86400, now+20*86400)
+	}
+	return `{
+  "cwd": "/current/working/directory",
+  "session_id": "abc123...",
+  "transcript_path": "/path/to/transcript.jsonl",
+  "model": {"id": "claude-opus-4-7", "display_name": "Opus"},
+  "workspace": {"current_dir": "/current/working/directory", "project_dir": "/original/project/directory"},
+  "version": "2.1.90",
+  "output_style": {"name": "default"},
+  "cost": {"total_cost_usd": 0.01234, "total_duration_ms": 45000, "total_api_duration_ms": 2300, "total_lines_added": 156, "total_lines_removed": 23},
+  "context_window": {"total_input_tokens": 15500, "total_output_tokens": 1200, "context_window_size": 200000, "used_percentage": 8, "remaining_percentage": 92},
+  "exceeds_200k_tokens": false,
+  "vim": {"mode": "NORMAL"}` + rl + `
+}`
+}
+
+func TestRunStatusLine(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("COLUMNS", "")
+	tests := []struct {
+		name  string
+		stdin string
+		cache string
+		args  []string
+		want  string
+	}{
+		{"rate limits without a cache", statusLineJSON(true), "", nil, "5h 23% 4h10m · wk 41%\n"},
+		{"rate limits replace the cache", statusLineJSON(true), lineCache, nil, "5h 23% 4h10m · wk 41%\n"},
+		{"scoped from the cache", statusLineJSON(true), lineCache, []string{"--scoped", "warn"}, "5h 23% 4h10m · wk 41% · fable 62%\n"},
+		{"no rate limits", statusLineJSON(false), lineCache, nil, "5h 5% · wk 2%\n"},
+		{"only seven_day", `{"rate_limits":{"seven_day":{"used_percentage":41.2}}}`, lineCache, nil, "5h 5% · wk 41%\n"},
+		{"null window", `{"rate_limits":{"five_hour":null,"seven_day":{"used_percentage":null}}}`, lineCache, nil, "5h 5% · wk 2%\n"},
+		{"empty", "", lineCache, nil, "5h 5% · wk 2%\n"},
+		{"truncated", `{"rate_limits":{"five_hour":{"used_perc`, lineCache, nil, "5h 5% · wk 2%\n"},
+		{"wrong types", `{"rate_limits":{"five_hour":{"used_percentage":"23.5","resets_at":"soon"}}}`, lineCache, nil, "5h 5% · wk 2%\n"},
+		{"not an object", `[1,2]`, lineCache, nil, "5h 5% · wk 2%\n"},
+		{"binary", "\x00\xff\x1b[31m", lineCache, nil, "5h 5% · wk 2%\n"},
+		{"nothing at all", "null", "", nil, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := writeCache(t, tt.cache, 0)
+			if tt.cache == "" {
+				os.Remove(path)
+			}
+			setStdin(t, tt.stdin)
+			stubRefresh(t)
+			var out, errOut bytes.Buffer
+			if code := run(append([]string{"--statusline"}, tt.args...), &out, &errOut); code != 0 || out.String() != tt.want {
+				t.Errorf("exit %d, stdout %q, want %q; stderr %q", code, out.String(), tt.want, errOut.String())
+			}
+		})
+	}
+}
+
+func TestRunStatusLineSkipsCacheWhenStdinHasEverything(t *testing.T) {
+	path := writeCache(t, lineCache, time.Hour)
+	setStdin(t, statusLineJSON(true))
+	calls := stubRefresh(t)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--statusline"}, &out, &errOut); code != 0 || strings.Contains(out.String(), "?") || len(*calls) != 0 {
+		t.Errorf("exit %d, stdout %q, %d refreshes, want the stdin limits and no refresh", code, out.String(), len(*calls))
+	}
+	setStdin(t, statusLineJSON(true))
+	if run([]string{"--statusline", "--scoped", "always"}, &out, &errOut); len(*calls) != 1 {
+		t.Errorf("--scoped always: %d refreshes, want 1 for the stale per-model limits", len(*calls))
+	}
+	if _, err := os.Stat(path + ".failed"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("--statusline fetched in the foreground: %v", err)
+	}
+}
+
+func TestRunStatusLineFitsColumns(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+	writeCache(t, lineCache, 0)
+	for cols, want := range map[string]string{
+		"":    "5h 23% 4h10m · wk 41% · fable 62%",
+		"80":  "5h 23% 4h10m · wk 41% · fable 62%",
+		"37":  "5h 23% 4h10m · wk 41% · fable 62%",
+		"36":  "5h 23% · wk 41% · fable 62%",
+		"31":  "5h 23% · wk 41% · fable 62%",
+		"30":  "5h 23% · wk 41%",
+		"18":  "5h 23%",
+		"10":  "5h 23%",
+		"9":   "",
+		"abc": "5h 23% 4h10m · wk 41% · fable 62%",
+	} {
+		t.Setenv("COLUMNS", cols)
+		setStdin(t, statusLineJSON(true))
+		var out, errOut bytes.Buffer
+		if code := run([]string{"--statusline", "--scoped", "always"}, &out, &errOut); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+		got := strings.TrimSuffix(out.String(), "\n")
+		if plain := ansiRE.ReplaceAllString(got, ""); plain != want {
+			t.Errorf("COLUMNS=%s: got %q, want %q", cols, plain, want)
+		}
+		if want != "" && !strings.Contains(got, "\x1b[") {
+			t.Errorf("COLUMNS=%s: no color in %q", cols, got)
+		}
+	}
+}
+
+var ansiRE = regexp.MustCompile("\x1b\\[[0-9;]*m")

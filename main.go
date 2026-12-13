@@ -47,20 +47,21 @@ The token is never refreshed here; if it has expired, start claude once.
 Environment:
   CLAUDE_CODE_OAUTH_TOKEN  access token to use instead of Claude Code's login
   CLAUDE_CONFIG_DIR        Claude Code's config directory (default ~/.claude)
-  NO_COLOR                 turn off color in the terminal and --line
-  COLUMNS                  width to fit when output is not a terminal
+  NO_COLOR                 turn off color in the terminal, --line and --statusline
+  COLUMNS                  width to fit when output is not a terminal, and
+                           with --statusline
 
 Exit status:
   0  usage shown, possibly from the cache after a failed fetch (the error
-     goes to stderr); with --tmux or --line, also when there is nothing
-     to show
+     goes to stderr); with --tmux, --line or --statusline, also when there
+     is nothing to show
   1  nothing to show: no login, the fetch failed with nothing cached, or
      the response could not be read
   2  invalid flags
 `
 
 func run(args []string, stdout, stderr io.Writer) int {
-	// --refresh is internal: --line starts claude-usage with
+	// --refresh is internal: --line and --statusline start claude-usage with
 	// it to update the cache in the background.
 	refresh := len(args) > 0 && args[0] == "--refresh"
 	if refresh {
@@ -71,7 +72,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	asJSON := fs.Bool("json", false, "print the raw API response")
 	tmux := fs.Bool("tmux", false, "print a compact line with tmux styles for status-right")
 	line := fs.Bool("line", false, "print a compact line for prompts and status bars, without waiting for the API")
-	maxAge := fs.Duration("max-age", 0, "reuse a cached response younger than this (default 0, or 5m with --tmux or --line; --tmux uses at least 1m)")
+	statusline := fs.Bool("statusline", false, "like --line, for Claude Code's statusLine: reads its JSON on stdin")
+	maxAge := fs.Duration("max-age", 0, "reuse a cached response younger than this (default 0, or 5m with --tmux, --line or --statusline; --tmux uses at least 1m)")
 	warnAt := fs.Float64("warn", 50, "percent at which a limit shows as warning")
 	critAt := fs.Float64("crit", 80, "percent at which a limit shows as critical")
 	okColor := fs.String("ok-color", "green", "tmux color below --warn")
@@ -79,7 +81,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	critColor := fs.String("crit-color", "red", "tmux color from --crit")
 	dimColor := fs.String("dim-color", "colour244", "tmux color for labels and reset times")
 	scoped := render.ScopedOff
-	fs.Func("scoped", "`mode` for per-model weekly limits in --tmux and --line: off, warn (from --warn) or always (default off)", func(s string) error {
+	fs.Func("scoped", "`mode` for per-model weekly limits in --tmux, --line and --statusline: off, warn (from --warn) or always (default off)", func(s string) error {
 		switch m := render.Scoped(s); m {
 		case render.ScopedOff, render.ScopedWarn, render.ScopedAlways:
 			scoped = m
@@ -111,7 +113,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	maxAgeSet := false
 	fs.Visit(func(fl *flag.Flag) { maxAgeSet = maxAgeSet || fl.Name == "max-age" })
-	if (*tmux || *line) && !maxAgeSet {
+	if (*tmux || *line || *statusline) && !maxAgeSet {
 		*maxAge = 5 * time.Minute
 	}
 	// Every tmux client runs this on every redraw, so without a floor they
@@ -129,8 +131,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = f.Get(ctx, *maxAge)
 		return 0
 	}
-	if *line {
-		printLine(stdout, f, *maxAge, *configDir, th, scoped)
+	if *line || *statusline {
+		printLine(stdout, f, *statusline, *maxAge, *configDir, th, scoped)
 		return 0
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -190,20 +192,40 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 // printLine never waits for the API: it shows what the cache has and leaves
-// refreshing it to a background process.
-func printLine(stdout io.Writer, f *usage.Fetcher, maxAge time.Duration, configDir string, th render.Thresholds, scoped render.Scoped) {
-	snap, err := f.Cached(maxAge)
-	if err != nil || snap.Stale {
-		refreshInBackground(f, maxAge, configDir)
+// refreshing it to a background process. With statusline, the session and
+// weekly limits Claude Code passes on stdin replace the cached ones, and the
+// cache is only read for what they lack.
+func printLine(stdout io.Writer, f *usage.Fetcher, statusline bool, maxAge time.Duration, configDir string, th render.Thresholds, scoped render.Scoped) {
+	var live []usage.Limit
+	cols := 0
+	if statusline {
+		live = statusLineLimits(stdin)
+		// Claude Code cuts off lines that come within four columns of the edge.
+		if c, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && c > 4 {
+			cols = c - 4
+		}
 	}
-	if err != nil {
+	var cached *usage.Usage
+	stale := false
+	if !statusline || len(live) < 2 || scoped != render.ScopedOff {
+		snap, err := f.Cached(maxAge)
+		if err != nil || snap.Stale {
+			refreshInBackground(f, maxAge, configDir)
+		}
+		if err == nil {
+			if u, perr := usage.Parse(snap.Body); perr == nil {
+				cached, stale = u, snap.Stale
+			}
+		}
+	}
+	u := cached
+	if statusline {
+		u = mergeLimits(live, cached)
+	}
+	if u == nil {
 		return
 	}
-	u, err := usage.Parse(snap.Body)
-	if err != nil {
-		return
-	}
-	if s := render.Line(u, th, scoped, snap.Stale, os.Getenv("NO_COLOR") == "", 0, time.Now()); s != "" {
+	if s := render.Line(u, th, scoped, stale, os.Getenv("NO_COLOR") == "", cols, time.Now()); s != "" {
 		fmt.Fprintln(stdout, s)
 	}
 }
