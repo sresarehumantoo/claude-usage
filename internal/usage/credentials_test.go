@@ -125,6 +125,15 @@ func TestConfigDir(t *testing.T) {
 	}
 }
 
+func TestLoadCredentialsUnexpandedHome(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	_, err := LoadCredentials("~/.claude-work", time.Now())
+	if err == nil || !strings.Contains(err.Error(), "the shell did not expand") || strings.Contains(err.Error(), "without a home directory") {
+		t.Errorf("err = %v, want one about the unexpanded ~", err)
+	}
+}
+
 func TestCredentialsDirDefault(t *testing.T) {
 	home := filepath.FromSlash("/home/alice")
 	t.Setenv("HOME", home)
