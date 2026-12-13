@@ -44,9 +44,9 @@ Color in the terminal follows `NO_COLOR` and is off when output is not a termina
 
 In order, it uses:
 
-1. `CLAUDE_CODE_OAUTH_TOKEN`, if set.
+1. `CLAUDE_CODE_OAUTH_TOKEN`, if set and `--config-dir` is not.
 2. `.credentials.json` in the config directory: `--config-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude` (Linux, and macOS if present).
-3. On macOS, the Keychain item Claude Code stores its login in: `Claude Code-credentials`, or with a config directory set, `Claude Code-credentials-` followed by the first 8 hex digits of the SHA-256 of that directory as written. macOS may ask once to allow access.
+3. On macOS, the Keychain item Claude Code stores its login in: `Claude Code-credentials`, or with a config directory set, `Claude Code-credentials-` followed by the first 8 hex digits of the SHA-256 of that directory as written (Claude Code also normalizes it to Unicode NFC, which claude-usage does not, so a path with decomposed accented characters names a different item). macOS may ask once to allow access.
 
 `--config-dir` stands in for `CLAUDE_CONFIG_DIR`, for when the environment is not the one Claude Code ran with (as in tmux). A leading `~` is expanded. On macOS the Keychain item depends on the exact spelling, so use the path `CLAUDE_CONFIG_DIR` held when you logged in, after shell expansion: a trailing slash names a different item, and so does `~/.claude` for a login made without `CLAUDE_CONFIG_DIR`.
 
