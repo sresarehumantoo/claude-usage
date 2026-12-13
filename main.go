@@ -201,8 +201,10 @@ func printLine(stdout io.Writer, f *usage.Fetcher, statusline bool, maxAge time.
 	if statusline {
 		live = statusLineLimits(stdin)
 		// Claude Code cuts off lines that come within four columns of the edge.
-		if c, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && c > 4 {
-			cols = c - 4
+		if c, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && c > 0 {
+			if cols = c - 4; cols <= 0 {
+				return
+			}
 		}
 	}
 	var cached *usage.Usage

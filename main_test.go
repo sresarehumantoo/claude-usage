@@ -602,6 +602,9 @@ func TestRunStatusLineFitsColumns(t *testing.T) {
 		"18":  "5h 23%",
 		"10":  "5h 23%",
 		"9":   "",
+		"4":   "",
+		"1":   "",
+		"0":   "5h 23% 4h10m · wk 41% · fable 62%",
 		"abc": "5h 23% 4h10m · wk 41% · fable 62%",
 	} {
 		t.Setenv("COLUMNS", cols)
@@ -609,6 +612,9 @@ func TestRunStatusLineFitsColumns(t *testing.T) {
 		var out, errOut bytes.Buffer
 		if code := run([]string{"--statusline", "--scoped", "always"}, &out, &errOut); code != 0 {
 			t.Fatalf("exit %d", code)
+		}
+		if want == "" && out.Len() != 0 {
+			t.Errorf("COLUMNS=%s: got %q, want nothing", cols, out.String())
 		}
 		got := strings.TrimSuffix(out.String(), "\n")
 		if plain := ansiRE.ReplaceAllString(got, ""); plain != want {
