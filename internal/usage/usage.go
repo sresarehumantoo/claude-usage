@@ -14,8 +14,9 @@ const (
 )
 
 type Window struct {
-	Utilization float64    `json:"utilization"`
-	ResetsAt    *time.Time `json:"resets_at"`
+	Utilization        float64    `json:"utilization"`
+	UtilizationPrecise *float64   `json:"utilization_precise"`
+	ResetsAt           *time.Time `json:"resets_at"`
 }
 
 type Limit struct {
@@ -73,10 +74,14 @@ func (u *Usage) AllLimits() []Limit {
 	}
 	var out []Limit
 	if u.FiveHour != nil {
-		out = append(out, Limit{Kind: KindSession, Percent: u.FiveHour.Utilization, ResetsAt: u.FiveHour.ResetsAt})
+		out = append(out, u.FiveHour.limit(KindSession))
 	}
 	if u.SevenDay != nil {
-		out = append(out, Limit{Kind: KindWeeklyAll, Percent: u.SevenDay.Utilization, ResetsAt: u.SevenDay.ResetsAt})
+		out = append(out, u.SevenDay.limit(KindWeeklyAll))
 	}
 	return out
+}
+
+func (w *Window) limit(kind string) Limit {
+	return Limit{Kind: kind, Percent: w.Utilization, PercentPrecise: w.UtilizationPrecise, ResetsAt: w.ResetsAt}
 }

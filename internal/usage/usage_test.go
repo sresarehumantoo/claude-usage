@@ -72,3 +72,23 @@ func TestParseRejectsInvalidJSON(t *testing.T) {
 		t.Error("want an error")
 	}
 }
+
+func TestWindowPrefersUtilizationPrecise(t *testing.T) {
+	tests := []struct {
+		window string
+		want   float64
+	}{
+		{`{"utilization":28.0,"utilization_precise":27.1}`, 27.1},
+		{`{"utilization":28.0,"utilization_precise":null}`, 28},
+		{`{"utilization":28.0}`, 28},
+	}
+	for _, tt := range tests {
+		u, err := Parse([]byte(`{"five_hour":` + tt.window + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := u.AllLimits()[0].Value(); got != tt.want {
+			t.Errorf("%s: got %v, want %v", tt.window, got, tt.want)
+		}
+	}
+}
