@@ -552,6 +552,36 @@ func TestRunStatusLine(t *testing.T) {
 	}
 }
 
+func TestRunLineWithoutUsableCache(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("LocalAppData", "")
+	if f := newFetcher(""); f.CacheFile != "" {
+		t.Fatalf("CacheFile = %q, want none", f.CacheFile)
+	}
+	calls := stubRefresh(t)
+	for _, tt := range []struct {
+		args  []string
+		stdin string
+		want  string
+	}{
+		{[]string{"--line"}, "", ""},
+		{[]string{"--statusline"}, "", ""},
+		{[]string{"--statusline", "--scoped", "always"}, statusLineJSON(true), "5h 23% 4h10m · wk 41%\n"},
+	} {
+		setStdin(t, tt.stdin)
+		var out, errOut bytes.Buffer
+		if code := run(tt.args, &out, &errOut); code != 0 || out.String() != tt.want || errOut.Len() != 0 {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q, want %q", tt.args, code, out.String(), errOut.String(), tt.want)
+		}
+	}
+	if len(*calls) != 0 {
+		t.Errorf("%d refreshes, want none, since Get would refuse to fetch", len(*calls))
+	}
+}
+
 func TestRunStatusLineAfterReset(t *testing.T) {
 	t.Setenv("NO_COLOR", "1")
 	past, future := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339), time.Now().Add(48*time.Hour).UTC().Format(time.RFC3339)
