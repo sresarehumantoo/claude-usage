@@ -57,7 +57,7 @@ func TestLevel(t *testing.T) {
 func TestTmux(t *testing.T) {
 	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
 	got := Tmux(parse(t, sample), Thresholds{50, 80}, c, ScopedOff, false, now)
-	want := "#[fg=d]5h #[fg=g]27% #[fg=d]4h10m #[fg=d]· #[fg=d]wk #[fg=g]3%#[fg=default]"
+	want := "#[push-default]#[fg=d]5h #[fg=g]27% #[fg=d]4h10m #[fg=d]· #[fg=d]wk #[fg=g]3%#[fg=default]#[pop-default]"
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
@@ -67,7 +67,7 @@ func TestTmuxStaleAndColors(t *testing.T) {
 	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
 	u := parse(t, `{"limits":[{"kind":"session","percent":85},{"kind":"weekly_all","percent":60}]}`)
 	got := Tmux(u, Thresholds{50, 80}, c, ScopedOff, true, now)
-	want := "#[fg=d]5h #[fg=r]85% #[fg=d]· #[fg=d]wk #[fg=y]60% #[fg=d]?#[fg=default]"
+	want := "#[push-default]#[fg=d]5h #[fg=r]85% #[fg=d]· #[fg=d]wk #[fg=y]60% #[fg=d]?#[fg=default]#[pop-default]"
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
@@ -86,7 +86,7 @@ func TestTmuxRoundsDown(t *testing.T) {
 	} {
 		u := parse(t, `{"limits":[{"kind":"weekly_all","percent":0,"percent_precise":`+p+`}]}`)
 		got := Tmux(u, Thresholds{50, 80}, c, ScopedOff, false, now)
-		if want := "#[fg=d]wk " + want + "#[fg=default]"; got != want {
+		if want := "#[push-default]#[fg=d]wk " + want + "#[fg=default]#[pop-default]"; got != want {
 			t.Errorf("%s: got %q, want %q", p, got, want)
 		}
 	}
@@ -149,7 +149,7 @@ func TestTmuxScoped(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := Tmux(parse(t, tt.body), Thresholds{50, 80}, c, tt.scoped, false, now)
-			if want := tt.want + "#[fg=default]"; got != want {
+			if want := "#[push-default]" + tt.want + "#[fg=default]#[pop-default]"; got != want {
 				t.Errorf("got  %q\nwant %q", got, want)
 			}
 		})
