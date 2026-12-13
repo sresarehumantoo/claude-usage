@@ -125,7 +125,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	f := newFetcher(*configDir)
 	if refresh {
-		defer os.Remove(refreshMarker(f))
+		defer f.ReleaseRefresh()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_, _ = f.Get(ctx, *maxAge)
