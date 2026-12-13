@@ -135,7 +135,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		printLine(stdout, f, *statusline, *maxAge, *configDir, th, scoped)
 		return 0
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// On macOS, loading the token can wait for the user to answer a Keychain
+	// prompt, which a terminal run allows time for; the request itself keeps
+	// the client's timeout.
+	timeout := 2 * time.Minute
+	if *tmux {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	snap, err := f.Get(ctx, *maxAge)
 	if snap.CacheErr != nil && !*tmux && !errors.Is(err, snap.CacheErr) {
@@ -241,7 +248,7 @@ func staleNote(snap usage.Snapshot, err error, now time.Time) string {
 }
 
 func newFetcher(configDir string) *usage.Fetcher {
-	f := &usage.Fetcher{URL: usage.DefaultURL, Client: http.DefaultClient}
+	f := &usage.Fetcher{URL: usage.DefaultURL, Client: &http.Client{Timeout: 10 * time.Second}}
 	if tok := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" && configDir == "" {
 		f.CacheFile = usage.CacheFile("token:" + tok)
 		f.Token = func(context.Context) (string, error) { return tok, nil }
