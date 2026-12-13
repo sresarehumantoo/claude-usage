@@ -202,7 +202,11 @@ func (f *Fetcher) fetch(ctx context.Context) (body []byte, retryAfter time.Durat
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
 	req.Header.Set("User-Agent", "claude-usage")
-	resp, err := f.Client.Do(req)
+	// net/http keeps Authorization on a redirect to the same host, even from
+	// https to http, so a redirect is a failed fetch instead.
+	client := *f.Client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}

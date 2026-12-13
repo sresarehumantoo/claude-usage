@@ -456,3 +456,25 @@ func TestGetIgnoresOversizedCache(t *testing.T) {
 		t.Errorf("got %d bytes, %v; want a fresh fetch", len(snap.Body), err)
 	}
 }
+
+func TestGetDoesNotFollowRedirects(t *testing.T) {
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusFound, http.StatusTemporaryRedirect, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/elsewhere" {
+					t.Errorf("followed the redirect, Authorization %q", r.Header.Get("Authorization"))
+					w.Write([]byte(okBody))
+					return
+				}
+				http.Redirect(w, r, "/elsewhere", status)
+			})
+			snap, err := f.Get(context.Background(), 0)
+			if err == nil || !strings.Contains(err.Error(), http.StatusText(status)) || snap.Body != nil {
+				t.Errorf("got %q, %v; want a failed fetch", snap.Body, err)
+			}
+			if n := calls.Load(); n != 1 {
+				t.Errorf("server called %d times, want 1", n)
+			}
+		})
+	}
+}
