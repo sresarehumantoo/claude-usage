@@ -388,3 +388,18 @@ func TestCacheFileWithoutCacheDir(t *testing.T) {
 		t.Errorf("CacheFile = %q with a relative home, want caching off", got)
 	}
 }
+
+func TestGetRefusesSymlinkedCacheDir(t *testing.T) {
+	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Dir(f.CacheFile)); err != nil {
+		t.Skip("cannot create symlinks:", err)
+	}
+	snap, err := f.Get(context.Background(), time.Minute)
+	if err != nil || string(snap.Body) != okBody || snap.CacheErr == nil {
+		t.Fatalf("got %q, %v, CacheErr %v; want a fetch without the cache", snap.Body, err, snap.CacheErr)
+	}
+	if entries, _ := os.ReadDir(target); len(entries) != 0 {
+		t.Errorf("wrote %d files through the symlink", len(entries))
+	}
+}

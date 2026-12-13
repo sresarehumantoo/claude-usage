@@ -105,6 +105,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	snap, err := f.Get(ctx, *maxAge)
+	if snap.CacheErr != nil && !*tmux {
+		fmt.Fprintln(stderr, "claude-usage: not using the cache:", snap.CacheErr)
+	}
 	if snap.Body == nil {
 		// An empty segment keeps the status line clean for API-key logins;
 		// running claude-usage in a terminal shows why.

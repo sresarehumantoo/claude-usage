@@ -34,6 +34,8 @@ type Snapshot struct {
 	FetchedAt time.Time
 	// Stale is set when the fetch failed and Body came from an older cache.
 	Stale bool
+	// CacheErr says why the cache directory was not used.
+	CacheErr error
 }
 
 // CacheFile is a per-account cache path under the user cache directory, so
@@ -54,6 +56,19 @@ func CacheFile(account string) string {
 // longer if the server sent Retry-After, so a status line redrawing every few
 // seconds cannot keep a rate limit tripped.
 func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
+	if f.CacheFile != "" {
+		if err := f.prepareCache(); err != nil {
+			uncached := *f
+			uncached.CacheFile = ""
+			snap, ferr := uncached.get(ctx, maxAge)
+			snap.CacheErr = err
+			return snap, ferr
+		}
+	}
+	return f.get(ctx, maxAge)
+}
+
+func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
 	cached, cachedAt, cacheErr := f.readCache()
 	if cacheErr == nil && maxAge > 0 && time.Since(cachedAt) < maxAge {
 		return Snapshot{Body: cached, FetchedAt: cachedAt}, nil
@@ -122,6 +137,23 @@ func backoff(base time.Duration, failures int) time.Duration {
 	return d
 }
 
+// prepareCache creates the cache directory and refuses it if another user
+// could plant or replace files in it.
+func (f *Fetcher) prepareCache() error {
+	dir := filepath.Dir(f.CacheFile)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if fi.Mode().Type() != os.ModeDir {
+		return fmt.Errorf("%s is not a directory", dir)
+	}
+	return checkOwner(dir, fi)
+}
+
 var errLocked = errors.New("locked by another process")
 
 // lock serializes fetches across processes, so that tmux clients whose caches
@@ -129,7 +161,7 @@ var errLocked = errors.New("locked by another process")
 // while another process holds the lock; any other problem skips locking.
 func (f *Fetcher) lock(ctx context.Context) (func(), error) {
 	noop := func() {}
-	if f.CacheFile == "" || os.MkdirAll(filepath.Dir(f.CacheFile), 0o700) != nil {
+	if f.CacheFile == "" {
 		return noop, nil
 	}
 	lf, err := os.OpenFile(f.CacheFile+".lock", os.O_CREATE|os.O_RDWR, 0o600)
@@ -239,9 +271,7 @@ func (f *Fetcher) writeFailure(fl failure) {
 		return
 	}
 	b, _ := json.Marshal(fl)
-	if os.MkdirAll(filepath.Dir(f.CacheFile), 0o700) == nil {
-		_ = os.WriteFile(f.failureFile(), b, 0o600)
-	}
+	_ = os.WriteFile(f.failureFile(), b, 0o600)
 }
 
 func (f *Fetcher) clearFailure() {
@@ -267,11 +297,7 @@ func (f *Fetcher) writeCache(body []byte) {
 	if f.CacheFile == "" {
 		return
 	}
-	dir := filepath.Dir(f.CacheFile)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
-	}
-	tmp, err := os.CreateTemp(dir, "usage-*.tmp")
+	tmp, err := os.CreateTemp(filepath.Dir(f.CacheFile), "usage-*.tmp")
 	if err != nil {
 		return
 	}
