@@ -198,24 +198,26 @@ func TestRunJSONWarnsWhenStale(t *testing.T) {
 func TestNewFetcherCachePerConfigDir(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("HOME", "/home/alice")
+	home := filepath.FromSlash("/home/alice")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	def := newFetcher("").CacheFile
 	if got := newFetcher("~/.claude").CacheFile; got != def {
 		t.Errorf("~/.claude and the default use different caches: %q, %q", got, def)
 	}
-	work := newFetcher("/home/alice/.claude-work").CacheFile
+	work := newFetcher(filepath.Join(home, ".claude-work")).CacheFile
 	if work == def {
 		t.Error("work and default accounts share a cache")
 	}
 	if got := newFetcher("~/.claude-work").CacheFile; got != work {
 		t.Errorf("~ not expanded: %q, want %q", got, work)
 	}
-	t.Setenv("CLAUDE_CONFIG_DIR", "/home/alice/.claude-work")
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude-work"))
 	if got := newFetcher("").CacheFile; got != work {
 		t.Errorf("CLAUDE_CONFIG_DIR ignored: %q, want %q", got, work)
 	}
-	if got := newFetcher("/home/alice/.claude").CacheFile; got != def {
+	if got := newFetcher(filepath.Join(home, ".claude")).CacheFile; got != def {
 		t.Errorf("--config-dir does not override CLAUDE_CONFIG_DIR: %q, want %q", got, def)
 	}
 }

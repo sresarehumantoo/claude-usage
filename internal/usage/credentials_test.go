@@ -92,9 +92,11 @@ func TestConfigDir(t *testing.T) {
 }
 
 func TestCredentialsDirDefault(t *testing.T) {
-	t.Setenv("HOME", "/home/alice")
-	if got := CredentialsDir(""); got != "/home/alice/.claude" {
-		t.Errorf("CredentialsDir(\"\") = %q", got)
+	home := filepath.FromSlash("/home/alice")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if got, want := CredentialsDir(""), filepath.Join(home, ".claude"); got != want {
+		t.Errorf("CredentialsDir(\"\") = %q, want %q", got, want)
 	}
 	if got := CredentialsDir("/some/dir"); got != "/some/dir" {
 		t.Errorf("CredentialsDir(/some/dir) = %q", got)
@@ -135,7 +137,9 @@ func TestLoadCredentialsKeychainService(t *testing.T) {
 		t.Errorf("asked for %q, want %q", asked, want)
 	}
 
-	t.Setenv("HOME", t.TempDir())
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	if _, err := LoadCredentials("", time.Now()); err != nil {
 		t.Fatal(err)
 	}
