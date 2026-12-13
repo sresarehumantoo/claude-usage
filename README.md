@@ -38,7 +38,7 @@ claude-usage --tmux    # the status-bar line
 | `--config-dir` | `$CLAUDE_CONFIG_DIR` or `~/.claude` | Claude Code config directory of the account to show, see [Credentials](#credentials) |
 | `--version` | | print the version |
 
-Color in the terminal follows `NO_COLOR` and is off when output is not a terminal.
+Color in the terminal follows `NO_COLOR` and is off when output is not a terminal. To fit the terminal width (or `COLUMNS` when output is not a terminal), the bars shrink, then the reset dates go, then the bars; very narrow terminals still wrap. `claude-usage --help` also lists the environment variables and exit codes: 0 when usage was shown, even from the cache after a failed fetch; 1 when there is nothing to show; 2 for invalid flags.
 
 ### Credentials
 
@@ -52,7 +52,7 @@ In order, it uses:
 
 It never refreshes the token itself, because that would rotate the refresh token and log Claude Code out. If the token has expired, start `claude` once. API key logins have no plan limits, so there is nothing to show.
 
-Responses are cached in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS), one cache per config directory, or per token with `CLAUDE_CODE_OAUTH_TOKEN`. The cache follows the directory, not the login in it: after logging in to another account in the same directory, the previous account's numbers can still be shown for up to `--max-age`, and as stale data while fetches fail. When a fetch fails, the last cached response is shown and marked as stale.
+Responses are cached in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS), one cache per config directory, or per token with `CLAUDE_CODE_OAUTH_TOKEN`. The cache follows the directory, not the login in it: after logging in to another account in the same directory, the previous account's numbers can still be shown for up to `--max-age`, and as stale data while fetches fail. When a fetch fails, the last cached response is shown, and a note on stderr gives its age and the error. With `--json` that note is the only sign of stale data: stdout is still the cached response and the exit code is 0.
 
 ## tmux plugin
 
@@ -89,6 +89,18 @@ The plugin uses `bin/claude-usage` in the plugin directory, building or rebuildi
 tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment shows that one account in every pane, whichever account each pane's Claude Code uses.
 
 Option values must not contain `'`. An `@claude-usage-scoped` value other than `off`, `warn` or `always` shows a message when the plugin loads and leaves the segment out, and `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the `status-right-style` foreground.
+
+## Troubleshooting
+
+**The tmux segment is empty.** The segment only shows while the active pane's command matches `@claude-usage-match`. With Claude Code running in the active pane, check what tmux sees with `tmux display -p '#{pane_current_command}'` (from another terminal, or as `display '#{pane_current_command}'` at the tmux command prompt). npm installs usually show `node`, so set `@claude-usage-match` to `^(claude|node)$`. If the command matches, run `claude-usage` in a terminal to see the error.
+
+**Access token expired, or 401 Unauthorized.** The token is expired or was revoked. Start `claude` once so it refreshes the login; claude-usage never refreshes it itself. With `CLAUDE_CODE_OAUTH_TOKEN`, replace the token instead.
+
+**403 Forbidden.** The token was refused for usage data. With `CLAUDE_CODE_OAUTH_TOKEN` this may mean that token cannot read usage at all; unset it to use Claude Code's own login.
+
+**429 Too Many Requests.** The usage API is rate limiting you, and cached data is shown meanwhile. The message says when to retry if the API sent `Retry-After` or `--max-age` is nonzero (5m with `--tmux`), and runs with a nonzero `--max-age` wait until then. A plain terminal run calls the API every time.
+
+**No plan limits reported.** The API answered but listed no limits for this login, so there is nothing to draw.
 
 ## Development
 

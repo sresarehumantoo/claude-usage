@@ -2,11 +2,25 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sresarehumantoo/claude-usage/internal/usage"
 )
+
+// TestMain points every request at a dead proxy before the first one, because
+// net/http reads the proxy environment only once per process.
+func TestMain(m *testing.M) {
+	os.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	os.Unsetenv("NO_PROXY")
+	os.Unsetenv("no_proxy")
+	os.Exit(m.Run())
+}
 
 func TestRunVersion(t *testing.T) {
 	var out, errOut bytes.Buffer
@@ -22,6 +36,35 @@ func TestRunBadFlag(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"--nope"}, &out, &errOut); code != 2 {
 		t.Errorf("exit %d, want 2", code)
+	}
+}
+
+func TestRunHelp(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--help"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	help := errOut.String()
+	if strings.Contains(help, "-1ns") {
+		t.Errorf("help shows the internal --max-age default:\n%s", help)
+	}
+	for _, s := range []string{"(default 0, or 5m with --tmux)", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "NO_COLOR", "COLUMNS", "Keychain", "Exit status"} {
+		if !strings.Contains(help, s) {
+			t.Errorf("help lacks %q:\n%s", s, help)
+		}
+	}
+}
+
+func TestRunTmuxMaxAgeDefault(t *testing.T) {
+	path := writeCache(t, `{"limits":[{"kind":"session","percent":5}]}`, 2*time.Minute)
+	writeFailure(t, path, "usage API returned 500 Internal Server Error")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--tmux"}, &out, &errOut); code != 0 || strings.HasSuffix(strings.TrimSuffix(out.String(), "#[fg=default]"), "?") {
+		t.Errorf("exit %d, stdout %q, want the 2m old cache as fresh", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{"--tmux", "--max-age", "1m"}, &out, &errOut); code != 0 || !strings.HasSuffix(strings.TrimSuffix(out.String(), "#[fg=default]"), "?") {
+		t.Errorf("--max-age 1m: exit %d, stdout %q, want the cache as stale", code, out.String())
 	}
 }
 
@@ -49,6 +92,105 @@ func TestRunTmuxWithoutLoginPrintsNothing(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"--tmux"}, &out, &errOut); code != 0 || out.Len() != 0 {
 		t.Errorf("exit %d, stdout %q", code, out.String())
+	}
+}
+
+// writeCache seeds the response cache. To keep run from calling the API, pass
+// a --max-age longer than age, or call writeFailure and pass any --max-age.
+func writeCache(t *testing.T, body string, age time.Duration) string {
+	t.Helper()
+	const token = "sk-ant-oat01-test"
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+	t.Setenv("XDG_CACHE_HOME", dir)
+	t.Setenv("HOME", dir)
+	t.Setenv("LocalAppData", dir)
+	path := usage.CacheFile("token:" + token)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().Add(-age)
+	if err := os.Chtimes(path, at, at); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func writeFailure(t *testing.T, cache, msg string) {
+	t.Helper()
+	b := fmt.Sprintf(`{"until":%q,"error":%q,"count":1}`, time.Now().Add(time.Hour).Format(time.RFC3339), msg)
+	if err := os.WriteFile(cache+".failed", []byte(b), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunNoLimits(t *testing.T) {
+	writeCache(t, `{"limits":[]}`, 0)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--max-age", "1h"}, &out, &errOut); code != 0 || out.String() != "No plan limits reported\n" {
+		t.Errorf("exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
+	}
+	out.Reset()
+	if code := run([]string{"--tmux", "--max-age", "1h"}, &out, &errOut); code != 0 || out.Len() != 0 {
+		t.Errorf("tmux: exit %d, stdout %q", code, out.String())
+	}
+}
+
+func TestStaleNote(t *testing.T) {
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	err := errors.New("boom")
+	for at, want := range map[time.Time]string{
+		now.Add(-20 * time.Second):              "cached data from 17:59: boom",
+		now.Add(-30 * time.Minute):              "cached data from 17:30 (30m ago): boom",
+		now.Add(-18 * time.Hour):                "cached data from 00:00 (18h00m ago): boom",
+		now.Add(-18*time.Hour - 10*time.Minute): "cached data from Mon 7 Dec 23:50 (18h10m ago): boom",
+		now.Add(-50 * time.Hour):                "cached data from Sun 6 Dec 16:00 (2d2h ago): boom",
+	} {
+		if got := staleNote(usage.Snapshot{FetchedAt: at, Stale: true}, err, now); got != want {
+			t.Errorf("got  %q\nwant %q", got, want)
+		}
+	}
+}
+
+func TestRunJSONRejectsInvalidCache(t *testing.T) {
+	for _, body := range []string{"", "\x1b]0;title\x07{}", `{"limits":`} {
+		writeCache(t, body, 0)
+		var out, errOut bytes.Buffer
+		if code := run([]string{"--json", "--max-age", "1h"}, &out, &errOut); code != 1 || out.Len() != 0 {
+			t.Errorf("%q: exit %d, stdout %q, want 1 and nothing", body, code, out.String())
+		}
+	}
+}
+
+func TestRunInvalidCacheShowsFetchError(t *testing.T) {
+	for _, args := range [][]string{{"--json", "--max-age", "1m"}, {"--max-age", "1m"}} {
+		path := writeCache(t, `{"limits":`, 2*time.Hour)
+		writeFailure(t, path, "usage API returned 401 Unauthorized: the token is expired")
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "401 Unauthorized: the token is expired") {
+			t.Errorf("%v: exit %d, stderr %q, want 1 and the fetch error", args, code, errOut.String())
+		}
+	}
+}
+
+func TestRunJSONWarnsWhenStale(t *testing.T) {
+	const body = `{"limits":[{"kind":"session","percent":5}]}`
+	path := writeCache(t, body, 2*time.Hour)
+	writeFailure(t, path, "usage API returned 429 Too Many Requests")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--json", "--max-age", "1m"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut.String())
+	}
+	if out.String() != body+"\n" {
+		t.Errorf("stdout %q, want the cached body", out.String())
+	}
+	for _, s := range []string{"cached data from", "(2h00m ago)", "429 Too Many Requests"} {
+		if !strings.Contains(errOut.String(), s) {
+			t.Errorf("stderr %q lacks %q", errOut.String(), s)
+		}
 	}
 }
 

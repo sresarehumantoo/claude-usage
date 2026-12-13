@@ -4,15 +4,18 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/sresarehumantoo/claude-usage/internal/render"
 	"github.com/sresarehumantoo/claude-usage/internal/usage"
+	"golang.org/x/term"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -22,12 +25,33 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+const helpText = `
+Credentials, in order:
+  1. CLAUDE_CODE_OAUTH_TOKEN, if set and --config-dir is not
+  2. .credentials.json in --config-dir, else $CLAUDE_CONFIG_DIR, else ~/.claude
+  3. on macOS, the Claude Code Keychain item for that directory
+The token is never refreshed here; if it has expired, start claude once.
+
+Environment:
+  CLAUDE_CODE_OAUTH_TOKEN  access token to use instead of Claude Code's login
+  CLAUDE_CONFIG_DIR        Claude Code's config directory (default ~/.claude)
+  NO_COLOR                 turn off color in the terminal
+  COLUMNS                  width to fit when output is not a terminal
+
+Exit status:
+  0  usage shown, possibly from the cache after a failed fetch (the error
+     goes to stderr); with --tmux, also when there is nothing to show
+  1  nothing to show: no login, the fetch failed with nothing cached, or
+     the response could not be read
+  2  invalid flags
+`
+
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("claude-usage", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print the raw API response")
 	tmux := fs.Bool("tmux", false, "print a compact line with tmux styles for status-right")
-	maxAge := fs.Duration("max-age", -1, "reuse a cached response younger than this (default 0, or 5m with --tmux)")
+	maxAge := fs.Duration("max-age", 0, "reuse a cached response younger than this (default 0, or 5m with --tmux)")
 	warnAt := fs.Float64("warn", 50, "percent at which a limit shows as warning")
 	critAt := fs.Float64("crit", 80, "percent at which a limit shows as critical")
 	okColor := fs.String("ok-color", "green", "tmux color below --warn")
@@ -46,8 +70,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	configDir := fs.String("config-dir", "", "Claude Code config directory of the account to show (default $CLAUDE_CONFIG_DIR or ~/.claude)")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: claude-usage [flags]\n\nShow Claude subscription usage: the 5h session and weekly limits.\n\n")
+		fmt.Fprintf(stderr, "Usage: claude-usage [flags]\n\nShow Claude subscription usage: the 5h session and weekly limits.\n\nFlags:\n")
 		fs.PrintDefaults()
+		fmt.Fprint(stderr, helpText)
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -59,11 +84,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "claude-usage", version)
 		return 0
 	}
-	if *maxAge < 0 {
-		*maxAge = 0
-		if *tmux {
-			*maxAge = 5 * time.Minute
-		}
+	maxAgeSet := false
+	fs.Visit(func(fl *flag.Flag) { maxAgeSet = maxAgeSet || fl.Name == "max-age" })
+	if *tmux && !maxAgeSet {
+		*maxAge = 5 * time.Minute
 	}
 
 	f := newFetcher(*configDir)
@@ -81,9 +105,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	if *asJSON {
+		if !json.Valid(snap.Body) {
+			fmt.Fprintf(stderr, "claude-usage: the cached response in %s is not valid JSON\n", f.CacheFile)
+			if err != nil {
+				fmt.Fprintln(stderr, "claude-usage:", err)
+			}
+			return 1
+		}
 		stdout.Write(snap.Body)
 		if snap.Body[len(snap.Body)-1] != '\n' {
 			fmt.Fprintln(stdout)
+		}
+		if snap.Stale {
+			fmt.Fprintf(stderr, "claude-usage: showing %s\n", staleNote(snap, err, time.Now()))
 		}
 		return 0
 	}
@@ -91,6 +125,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	u, perr := usage.Parse(snap.Body)
 	if perr != nil {
 		fmt.Fprintln(stderr, "claude-usage: parsing response:", perr)
+		if err != nil {
+			fmt.Fprintln(stderr, "claude-usage:", err)
+		}
 		return 1
 	}
 	th := render.Thresholds{Warn: *warnAt, Crit: *critAt}
@@ -101,11 +138,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stdout, render.Tmux(u, th, colors, scoped, snap.Stale, now))
 		return 0
 	}
-	render.Terminal(stdout, u, th, colorEnabled(stdout), now)
+	render.Terminal(stdout, u, th, colorEnabled(stdout), termWidth(stdout), now)
 	if snap.Stale {
-		fmt.Fprintf(stderr, "\nShowing cached data from %s: %v\n", snap.FetchedAt.Local().Format("15:04"), err)
+		fmt.Fprintf(stderr, "\nShowing %s\n", staleNote(snap, err, now))
 	}
 	return 0
+}
+
+func staleNote(snap usage.Snapshot, err error, now time.Time) string {
+	s := "cached data from " + usage.ShortTime(snap.FetchedAt, now)
+	if age := now.Sub(snap.FetchedAt); age >= time.Minute {
+		s += " (" + render.Remaining(age) + " ago)"
+	}
+	return fmt.Sprintf("%s: %v", s, err)
 }
 
 func newFetcher(configDir string) *usage.Fetcher {
@@ -113,6 +158,7 @@ func newFetcher(configDir string) *usage.Fetcher {
 	if tok := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" && configDir == "" {
 		f.CacheFile = usage.CacheFile("token:" + tok)
 		f.Token = func() (string, error) { return tok, nil }
+		f.EnvToken = true
 		return f
 	}
 	dir := usage.ConfigDir(configDir)
@@ -122,6 +168,17 @@ func newFetcher(configDir string) *usage.Fetcher {
 		return c.AccessToken, err
 	}
 	return f
+}
+
+// termWidth returns 0, meaning no limit, when the width is unknown.
+func termWidth(w io.Writer) int {
+	if f, ok := w.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
+		if cols, _, err := term.GetSize(int(f.Fd())); err == nil {
+			return cols
+		}
+	}
+	cols, _ := strconv.Atoi(os.Getenv("COLUMNS"))
+	return cols
 }
 
 func colorEnabled(w io.Writer) bool {

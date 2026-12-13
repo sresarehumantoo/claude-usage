@@ -52,10 +52,10 @@ func Label(l usage.Limit) string {
 }
 
 func Remaining(d time.Duration) string {
+	d = d.Round(time.Minute)
 	if d <= 0 {
 		return "now"
 	}
-	d = d.Round(time.Minute)
 	days := int(d.Hours()) / 24
 	hours := int(d.Hours()) % 24
 	mins := int(d.Minutes()) % 60
@@ -132,7 +132,9 @@ func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool
 	return line + "#[fg=default]"
 }
 
-func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, now time.Time) {
+// Terminal fits lines into cols columns by shortening the bars, then leaving
+// out the reset dates, then the bars; cols <= 0 means no limit.
+func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, cols int, now time.Time) {
 	paint := func(code, s string) string {
 		if !color {
 			return s
@@ -142,25 +144,61 @@ func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, now time.T
 	levelCodes := [3]string{"32", "33", "31"}
 
 	limits := u.AllLimits()
+	if len(limits) == 0 {
+		fmt.Fprintln(w, "No plan limits reported")
+	}
 	width := len("Extra usage")
 	for _, l := range limits {
 		width = max(width, len(Label(l)))
 	}
 
-	const barWidth = 30
-	for _, l := range limits {
+	resets := make([]string, len(limits))
+	dates := make([]string, len(limits))
+	longest, longestUndated := 0, 0
+	for i, l := range limits {
+		if l.ResetsAt == nil {
+			continue
+		}
+		local := l.ResetsAt.In(now.Location())
+		when := local.Format("15:04")
+		if local.Sub(now) > 24*time.Hour {
+			when = local.Format("Mon 2 Jan 15:04")
+		}
+		in := Remaining(l.ResetsAt.Sub(now))
+		if in != "now" {
+			in = "in " + in
+		}
+		resets[i] = "  resets " + in
+		dates[i] = " (" + when + ")"
+		longestUndated = max(longestUndated, len(resets[i]))
+		longest = max(longest, len(resets[i])+len(dates[i]))
+	}
+
+	const maxBar, minBar = 30, 10
+	bar := maxBar
+	if cols > 0 {
+		fixed := width + len("  ") + len(" 100.0%")
+		bar = min(maxBar, cols-fixed-longest)
+		if bar < minBar {
+			clear(dates)
+			bar = min(maxBar, cols-fixed-longestUndated)
+		}
+		if bar < minBar {
+			bar = 0
+		}
+	}
+
+	for i, l := range limits {
 		p := l.Value()
 		code := levelCodes[th.Level(p)]
-		filled := int(min(max(p, 0), 100)/100*barWidth + 0.5)
-		bar := paint(code, strings.Repeat("█", filled)) + paint("2", strings.Repeat("░", barWidth-filled))
-		line := fmt.Sprintf("%-*s  %s %s", width, Label(l), bar, paint(code, fmt.Sprintf("%5.1f%%", math.Floor(p*10)/10)))
-		if l.ResetsAt != nil {
-			local := l.ResetsAt.In(now.Location())
-			when := local.Format("15:04")
-			if local.Sub(now) > 24*time.Hour {
-				when = local.Format("Mon 2 Jan 15:04")
-			}
-			line += paint("2", fmt.Sprintf("  resets in %s (%s)", Remaining(l.ResetsAt.Sub(now)), when))
+		line := fmt.Sprintf("%-*s  ", width, Label(l))
+		if bar > 0 {
+			filled := int(min(max(p, 0), 100)/100*float64(bar) + 0.5)
+			line += paint(code, strings.Repeat("█", filled)) + paint("2", strings.Repeat("░", bar-filled)) + " "
+		}
+		line += paint(code, fmt.Sprintf("%5.1f%%", math.Floor(p*10)/10))
+		if resets[i] != "" {
+			line += paint("2", resets[i]+dates[i])
 		}
 		fmt.Fprintln(w, line)
 	}
