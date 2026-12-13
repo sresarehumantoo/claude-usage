@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"time"
 )
 
@@ -123,6 +122,8 @@ func backoff(base time.Duration, failures int) time.Duration {
 	return d
 }
 
+var errLocked = errors.New("locked by another process")
+
 // lock serializes fetches across processes, so that tmux clients whose caches
 // expire together send one request between them. It only fails when ctx ends
 // while another process holds the lock; any other problem skips locking.
@@ -136,11 +137,11 @@ func (f *Fetcher) lock(ctx context.Context) (func(), error) {
 		return noop, nil
 	}
 	for {
-		err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		err := lockFile(lf)
 		if err == nil {
-			return func() { lf.Close() }, nil
+			return func() { unlockFile(lf); lf.Close() }, nil
 		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) {
+		if !errors.Is(err, errLocked) {
 			lf.Close()
 			return noop, nil
 		}

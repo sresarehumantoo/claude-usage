@@ -13,6 +13,7 @@ builds:
     goos:
       - linux
       - darwin
+      - windows
     goarch:
       - amd64
       - arm64
@@ -22,7 +23,10 @@ builds:
       - -trimpath
 
 archives:
-  - files:
+  - format_overrides:
+      - goos: windows
+        formats: [zip]
+    files:
       - LICENSE
       - README.md
       - claude-usage.tmux

@@ -11,15 +11,27 @@ Extra usage   off
 
 It uses the login Claude Code already has, and queries the same usage endpoint as Claude Code's `/usage` command. That endpoint is not a documented public API, so it may change without notice.
 
+It runs on Linux, macOS and Windows. The tmux plugin needs a Unix shell, so on Windows use it under WSL.
+
 ## Install
 
-With Go 1.21 or newer:
+With Go 1.26 or newer:
 
 ```sh
 go install github.com/sresarehumantoo/claude-usage@latest
 ```
 
-Or from a clone, `make install` builds it into `~/.local/bin` (set `PREFIX` to change that), and `make uninstall` removes it. Prebuilt binaries for Linux and macOS are on the releases page.
+Or from a clone, `make install` builds it into `~/.local/bin` (set `PREFIX` to change that), and `make uninstall` removes it. Prebuilt binaries for Linux, macOS and Windows (amd64 and arm64) are on the releases page.
+
+### Verifying releases
+
+Release archives carry a GitHub build provenance attestation. To check that an archive was built from this repository by its release workflow:
+
+```sh
+gh attestation verify claude-usage_<version>_linux_amd64.tar.gz --repo sresarehumantoo/claude-usage
+```
+
+The version in archive names has no leading `v`: the archive for `v1.2.0` is `claude-usage_1.2.0_linux_amd64.tar.gz`.
 
 ## Usage
 
@@ -45,14 +57,16 @@ Color in the terminal follows `NO_COLOR` and is off when output is not a termina
 In order, it uses:
 
 1. `CLAUDE_CODE_OAUTH_TOKEN`, if set and `--config-dir` is not.
-2. `.credentials.json` in the config directory: `--config-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude` (Linux, and macOS if present).
+2. `.credentials.json` in the config directory: `--config-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude` (Linux and Windows, and macOS if present).
 3. On macOS, the Keychain item Claude Code stores its login in: `Claude Code-credentials`, or with a config directory set, `Claude Code-credentials-` followed by the first 8 hex digits of the SHA-256 of that directory as written (Claude Code also normalizes it to Unicode NFC, which claude-usage does not, so a path with decomposed accented characters names a different item). macOS may ask once to allow access.
 
 `--config-dir` stands in for `CLAUDE_CONFIG_DIR`, for when the environment is not the one Claude Code ran with (as in tmux). A leading `~` is expanded. On macOS the Keychain item depends on the exact spelling, so use the path `CLAUDE_CONFIG_DIR` held when you logged in, after shell expansion: a trailing slash names a different item, and so does `~/.claude` for a login made without `CLAUDE_CONFIG_DIR`.
 
+Under WSL, if Claude Code runs on the Windows side, point claude-usage at its login with `--config-dir /mnt/c/Users/<you>/.claude` or `CLAUDE_CONFIG_DIR=/mnt/c/Users/<you>/.claude`.
+
 It never refreshes the token itself, because that would rotate the refresh token and log Claude Code out. If the token has expired, start `claude` once. API key logins have no plan limits, so there is nothing to show.
 
-Responses are cached in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS), one cache per config directory, or per token with `CLAUDE_CODE_OAUTH_TOKEN`. The cache follows the directory, not the login in it: after logging in to another account in the same directory, the previous account's numbers can still be shown for up to `--max-age`, and as stale data while fetches fail. When a fetch fails, the last cached response is shown, and a note on stderr gives its age and the error. With `--json` that note is the only sign of stale data: stdout is still the cached response and the exit code is 0.
+Responses are cached in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS, `%LocalAppData%\claude-usage` on Windows), one cache per config directory, or per token with `CLAUDE_CODE_OAUTH_TOKEN`. The cache follows the directory, not the login in it: after logging in to another account in the same directory, the previous account's numbers can still be shown for up to `--max-age`, and as stale data while fetches fail. When a fetch fails, the last cached response is shown, and a note on stderr gives its age and the error. With `--json` that note is the only sign of stale data: stdout is still the cached response and the exit code is 0.
 
 ## tmux plugin
 
