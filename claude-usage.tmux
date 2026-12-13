@@ -9,29 +9,39 @@ PLACEHOLDER='#{claude_usage}'
 option() {
     local v
     v=$(tmux show-option -gqv "$1")
-    echo "${v:-$2}"
+    printf '%s\n' "${v:-$2}"
+}
+
+# Replaces every $2 in $1 with $3. Bash 3.2 (macOS) keeps the quotes in
+# "${v//"$a"/"$b"}" literally and handles backslashes in the replacement
+# differently, and bash 5.2 expands & in an unquoted replacement, so split and
+# join instead.
+replace_all() {
+    local s=$1 out=
+    while [[ "$s" == *"$2"* ]]; do
+        out+=${s%%"$2"*}$3
+        s=${s#*"$2"}
+    done
+    printf '%s\n' "$out$s"
+}
+
+# Replaces the first $2 in $1 with $3.
+replace_first() {
+    local pre=${1%%"$2"*} post=${1#*"$2"}
+    printf '%s\n' "$pre$3$post"
 }
 
 # Text that lands inside a #() job is format-expanded by tmux, so hex colors
 # like #a6e3a1 need their # doubled.
 escape_job() {
-    local v=$1
-    echo "${v//#/##}"
+    replace_all "$1" '#' '##'
 }
 
 # Commas and closing braces end a #{?...} branch early unless escaped.
 escape_cond() {
-    local v=$1
-    v=${v//,/#,}
-    echo "${v//\}/#\}}"
-}
-
-# Replaces the first $2 in $1 with $3. Bash 3.2 (macOS) keeps the quotes in
-# "${v/"$a"/"$b"}" literally and bash 5.2 expands & in an unquoted
-# replacement, so split and join instead.
-replace_first() {
-    local pre=${1%%"$2"*} post=${1#*"$2"}
-    echo "$pre$3$post"
+    local v
+    v=$(replace_all "$1" , '#,')
+    replace_all "$v" '}' '#}'
 }
 
 binary() {
@@ -97,10 +107,7 @@ main() {
 
     for opt in status-left status-right; do
         value=$(tmux show-option -gqv "$opt")
-        new=$value
-        while [[ "$new" == *"$PLACEHOLDER"* ]]; do
-            new=$(replace_first "$new" "$PLACEHOLDER" "$segment")
-        done
+        new=$(replace_all "$value" "$PLACEHOLDER" "$segment")
         if [[ "$new" != "$value" ]]; then
             tmux set-option -g "$opt" "$new"
         fi
