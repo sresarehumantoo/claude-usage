@@ -3,6 +3,7 @@ package render
 import (
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"time"
 
@@ -88,7 +89,9 @@ func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool
 		default:
 			continue
 		}
-		s = fmt.Sprintf("#[fg=%s]%s #[fg=%s]%.0f%%", c.Dim, s, c.Levels[th.Level(p)], p)
+		// Rounding down keeps the shown number below a threshold until the
+		// color says it has been reached.
+		s = fmt.Sprintf("#[fg=%s]%s #[fg=%s]%.0f%%", c.Dim, s, c.Levels[th.Level(p)], math.Floor(p))
 		if l.Kind == usage.KindSession && l.ResetsAt != nil {
 			s += fmt.Sprintf(" #[fg=%s]%s", c.Dim, Remaining(l.ResetsAt.Sub(now)))
 		}
@@ -127,7 +130,7 @@ func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, now time.T
 		code := levelCodes[th.Level(p)]
 		filled := int(min(max(p, 0), 100)/100*barWidth + 0.5)
 		bar := paint(code, strings.Repeat("█", filled)) + paint("2", strings.Repeat("░", barWidth-filled))
-		line := fmt.Sprintf("%-*s  %s %s", width, Label(l), bar, paint(code, fmt.Sprintf("%5.1f%%", p)))
+		line := fmt.Sprintf("%-*s  %s %s", width, Label(l), bar, paint(code, fmt.Sprintf("%5.1f%%", math.Floor(p*10)/10)))
 		if l.ResetsAt != nil {
 			local := l.ResetsAt.In(now.Location())
 			when := local.Format("15:04")

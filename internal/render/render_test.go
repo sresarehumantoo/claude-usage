@@ -57,7 +57,7 @@ func TestLevel(t *testing.T) {
 func TestTmux(t *testing.T) {
 	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
 	got := Tmux(parse(t, sample), Thresholds{50, 80}, c, ScopedOff, false, now)
-	want := "#[fg=d]5h #[fg=g]27% #[fg=d]4h10m #[fg=d]· #[fg=d]wk #[fg=g]4%#[fg=default]"
+	want := "#[fg=d]5h #[fg=g]27% #[fg=d]4h10m #[fg=d]· #[fg=d]wk #[fg=g]3%#[fg=default]"
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
@@ -70,6 +70,25 @@ func TestTmuxStaleAndColors(t *testing.T) {
 	want := "#[fg=d]5h #[fg=r]85% #[fg=d]· #[fg=d]wk #[fg=y]60% #[fg=d]?#[fg=default]"
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestTmuxRoundsDown(t *testing.T) {
+	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
+	for p, want := range map[string]string{
+		"49.9":  "#[fg=g]49%",
+		"50":    "#[fg=y]50%",
+		"79.6":  "#[fg=y]79%",
+		"79.99": "#[fg=y]79%",
+		"80":    "#[fg=r]80%",
+		"99.7":  "#[fg=r]99%",
+		"100":   "#[fg=r]100%",
+	} {
+		u := parse(t, `{"limits":[{"kind":"weekly_all","percent":0,"percent_precise":`+p+`}]}`)
+		got := Tmux(u, Thresholds{50, 80}, c, ScopedOff, false, now)
+		if want := "#[fg=d]wk " + want + "#[fg=default]"; got != want {
+			t.Errorf("%s: got %q, want %q", p, got, want)
+		}
 	}
 }
 
@@ -149,5 +168,20 @@ func TestTerminal(t *testing.T) {
 	}
 	if n := strings.Count(lines[0], "█"); n != 8 {
 		t.Errorf("session bar has %d filled cells, want 8", n)
+	}
+}
+
+func TestTerminalRoundsDown(t *testing.T) {
+	for p, want := range map[string]string{
+		"79.94": "\x1b[33m 79.9%",
+		"79.96": "\x1b[33m 79.9%",
+		"80":    "\x1b[31m 80.0%",
+		"99.97": "\x1b[31m 99.9%",
+	} {
+		var buf bytes.Buffer
+		Terminal(&buf, parse(t, `{"limits":[{"kind":"weekly_all","percent":0,"percent_precise":`+p+`}]}`), Thresholds{50, 80}, true, now)
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("%s: output lacks %q:\n%q", p, want, buf.String())
+		}
 	}
 }
