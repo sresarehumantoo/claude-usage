@@ -241,6 +241,15 @@ func TestParseRetryAfter(t *testing.T) {
 		"Tue, 08 Dec 2026 11:00:00 GMT": 0,
 		"":                              0,
 		"soon":                          0,
+		"0":                             0,
+		"-5":                            0,
+		"3600":                          time.Hour,
+		"86400":                         maxRetryAfter,
+		"9223372036854775807":           maxRetryAfter,
+		"99999999999999999999":          0,
+		"1e9":                           0,
+		"Wed, 09 Dec 2026 12:00:00 GMT": maxRetryAfter,
+		"Fri, 31 Dec 9999 23:59:59 GMT": maxRetryAfter,
 	} {
 		if got := parseRetryAfter(v, now); got != want {
 			t.Errorf("parseRetryAfter(%q) = %v, want %v", v, got, want)
@@ -323,15 +332,17 @@ func TestGetRateLimitSaysWhenToRetry(t *testing.T) {
 	}
 }
 
-func TestGetRateLimitRetryOnAnotherDay(t *testing.T) {
-	at := time.Now().Add(48 * time.Hour).Truncate(time.Minute).Add(30 * time.Second)
-	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Retry-After", at.UTC().Format(http.TimeFormat))
-		http.Error(w, "slow down", http.StatusTooManyRequests)
-	})
-	want := "retry after " + at.Local().Format("Mon 2 Jan 15:04")
-	if _, err := f.Get(context.Background(), 0); err == nil || !strings.Contains(err.Error(), want) {
-		t.Errorf("err = %v, want %q", err, want)
+func TestGetRetryAfterIsCapped(t *testing.T) {
+	for _, v := range []string{"999999999", "Fri, 31 Dec 9999 23:59:59 GMT"} {
+		f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", v)
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+		})
+		f.Get(context.Background(), time.Minute)
+		fl, ok := f.readFailure()
+		if wait := time.Until(fl.Until); !ok || wait > maxRetryAfter || wait < maxRetryAfter-5*time.Second {
+			t.Errorf("Retry-After %q: failure = %+v, %v; want a wait of %v", v, fl, ok, maxRetryAfter)
+		}
 	}
 }
 

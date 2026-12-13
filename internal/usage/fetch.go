@@ -240,14 +240,19 @@ func (f *Fetcher) statusError(resp *http.Response) error {
 	return err
 }
 
+// maxRetryAfter caps the wait a server can ask for. It covers any plausible
+// rate limit window, and a bogus value then costs one request an hour instead
+// of stopping fetches for good.
+const maxRetryAfter = time.Hour
+
 func parseRetryAfter(v string, now time.Time) time.Duration {
-	if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
-		return time.Duration(secs) * time.Second
+	var d time.Duration
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
+		d = time.Duration(min(secs, int64(maxRetryAfter/time.Second))) * time.Second
+	} else if t, err := http.ParseTime(v); err == nil {
+		d = t.Sub(now)
 	}
-	if t, err := http.ParseTime(v); err == nil && t.After(now) {
-		return t.Sub(now)
-	}
-	return 0
+	return min(max(d, 0), maxRetryAfter)
 }
 
 type failure struct {
