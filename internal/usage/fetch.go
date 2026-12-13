@@ -148,6 +148,13 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 			return nil, fl.err()
 		}
 		t, err := f.Token()
+		if errors.Is(err, ErrNoLogin) {
+			// The refused token's backoff is moot once its login is gone.
+			fl.TokenErr, fl.NoLogin, fl.Err = true, true, stripControl(err.Error())
+			fl.Until = now.Add(min(maxAge, tokenRetry))
+			f.writeFailure(fl)
+			return nil, err
+		}
 		if err != nil || tokenID(t) == fl.Token {
 			fl.Checked = now
 			f.writeFailure(fl)

@@ -846,6 +846,43 @@ func TestGetWithoutCacheFile(t *testing.T) {
 	}
 }
 
+func TestGetLogoutDuringAuthBackoffHidesCache(t *testing.T) {
+	fail := false
+	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		if fail {
+			http.Error(w, "nope", http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(okBody))
+	})
+	if _, err := f.Get(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(f.CacheFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+	fail = true
+	if snap, err := f.Get(context.Background(), time.Minute); !snap.Stale || err == nil {
+		t.Fatalf("got %q stale=%v, %v; want the stale cache and the 401", snap.Body, snap.Stale, err)
+	}
+	fl, _ := rooted(t, f).readFailure()
+	fl.Checked = time.Now().Add(-tokenRetry)
+	rooted(t, f).writeFailure(fl)
+
+	f.Token = func() (string, error) { return "", ErrNoLogin }
+	// The second call replays the failure marker the first one wrote.
+	for i := 0; i < 2; i++ {
+		snap, err := f.Get(context.Background(), time.Minute)
+		if !errors.Is(err, ErrNoLogin) || snap.Body != nil {
+			t.Errorf("call %d after logout: got %q, %v; want no body and ErrNoLogin", i, snap.Body, err)
+		}
+	}
+	if got, _ := rooted(t, f).readFailure(); !got.NoLogin || time.Until(got.Until) > tokenRetry {
+		t.Errorf("failure after logout = %+v, want no login and a wait of at most %v", got, tokenRetry)
+	}
+}
+
 func TestCacheStaysInCheckedDir(t *testing.T) {
 	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {})
 	g := rooted(t, f)
