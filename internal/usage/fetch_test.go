@@ -998,3 +998,58 @@ func TestCheckCacheDirRefusesSwappedPath(t *testing.T) {
 		t.Error("accepted a path that no longer names the opened directory")
 	}
 }
+
+func newSourceFetcher(t *testing.T, src func() ([]byte, error)) (*Fetcher, *atomic.Int32) {
+	t.Helper()
+	var calls atomic.Int32
+	return &Fetcher{
+		CacheFile: filepath.Join(t.TempDir(), "cache", "usage.json"),
+		Token: func(context.Context) (string, error) {
+			t.Error("Token called with a Source")
+			return "", nil
+		},
+		Source: func(context.Context) ([]byte, error) {
+			calls.Add(1)
+			return src()
+		},
+	}, &calls
+}
+
+func TestGetFromSource(t *testing.T) {
+	out, srcErr := []byte(okBody), error(nil)
+	f, calls := newSourceFetcher(t, func() ([]byte, error) { return out, srcErr })
+	ctx := context.Background()
+	snap, err := f.Get(ctx, time.Minute)
+	if err != nil || string(snap.Body) != okBody {
+		t.Fatalf("Get = %q, %v", snap.Body, err)
+	}
+	if _, err := f.Get(ctx, time.Minute); err != nil || calls.Load() != 1 {
+		t.Fatalf("second Get: %v, %d calls; want the cache", err, calls.Load())
+	}
+	out, srcErr = nil, errors.New("ssh: connect to host x port 22: Connection refused")
+	snap, err = f.Get(ctx, 0)
+	if !snap.Stale || string(snap.Body) != okBody || err == nil || !strings.Contains(err.Error(), "Connection refused") {
+		t.Fatalf("failed source: %+v, %v; want the stale cache and the error", snap, err)
+	}
+}
+
+func TestGetFromSourceBacksOff(t *testing.T) {
+	f, calls := newSourceFetcher(t, func() ([]byte, error) { return nil, errors.New("exit status 255") })
+	for range 3 {
+		if _, err := f.Get(context.Background(), time.Minute); err == nil {
+			t.Fatal("Get succeeded")
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("source calls = %d, want 1 during the backoff", calls.Load())
+	}
+}
+
+func TestGetFromSourceRejectsInvalidOutput(t *testing.T) {
+	for _, out := range []string{"", "not json", "5h 27%", `{"limits":[]}` + strings.Repeat(" ", maxBody)} {
+		f, _ := newSourceFetcher(t, func() ([]byte, error) { return []byte(out), nil })
+		if snap, err := f.Get(context.Background(), 0); err == nil || snap.Body != nil {
+			t.Errorf("output %.20q: Get = %q, %v; want an error", out, snap.Body, err)
+		}
+	}
+}

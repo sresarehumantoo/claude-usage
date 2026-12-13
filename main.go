@@ -11,8 +11,11 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"os/exec"
+	"regexp"
 	"runtime/debug"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sresarehumantoo/claude-usage/internal/render"
@@ -90,6 +93,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return fmt.Errorf("want off, warn or always")
 	})
 	configDir := fs.String("config-dir", "", "Claude Code config directory of the account to show (default $CLAUDE_CONFIG_DIR or ~/.claude)")
+	sourceCmd := fs.String("source-command", "", "shell `command` that prints the usage JSON, as from --json, to use instead of the API")
+	pane := fs.String("pane", "", "with --tmux and --source-command: use the command only while tmux pane `id` has @claude-usage-source set, with its value as $1")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: claude-usage [flags]\n\nShow Claude subscription usage: the 5h session and weekly limits.\n\nFlags:\n")
@@ -104,6 +109,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if *maxAge < 0 {
 		fmt.Fprintf(stderr, "invalid value %q for flag -max-age: must not be negative\n", fs.Lookup("max-age").Value)
+		fs.Usage()
+		return 2
+	}
+	if *pane != "" && (!*tmux || *sourceCmd == "") {
+		fmt.Fprintln(stderr, "--pane needs --tmux and --source-command")
 		fs.Usage()
 		return 2
 	}
@@ -124,6 +134,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 	th := render.Thresholds{Warn: *warnAt, Crit: *critAt}
 
 	f := newFetcher(*configDir)
+	if *sourceCmd != "" {
+		key := ""
+		if *pane != "" {
+			var err error
+			if key, err = paneSource(*pane); err != nil {
+				fmt.Fprintln(stderr, "claude-usage:", err)
+				return 0
+			}
+		}
+		if *pane == "" || key != "" {
+			f = newSourceFetcher(*sourceCmd, key)
+		}
+	}
 	if refresh {
 		defer f.ReleaseRefresh()
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -132,7 +155,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	if *line || *statusline {
-		printLine(stdout, f, *statusline, *maxAge, *configDir, th, scoped)
+		var account []string
+		if *configDir != "" {
+			account = append(account, "--config-dir", *configDir)
+		}
+		if *sourceCmd != "" {
+			account = append(account, "--source-command", *sourceCmd)
+		}
+		printLine(stdout, f, *statusline, *maxAge, account, th, scoped)
 		return 0
 	}
 	// On macOS, loading the token can wait for the user to answer a Keychain
@@ -202,7 +232,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 // refreshing it to a background process. With statusline, the session and
 // weekly limits Claude Code passes on stdin replace the cached ones, and the
 // cache is only read for what they lack.
-func printLine(stdout io.Writer, f *usage.Fetcher, statusline bool, maxAge time.Duration, configDir string, th render.Thresholds, scoped render.Scoped) {
+func printLine(stdout io.Writer, f *usage.Fetcher, statusline bool, maxAge time.Duration, account []string, th render.Thresholds, scoped render.Scoped) {
 	var live []usage.Limit
 	cols := 0
 	if statusline {
@@ -219,7 +249,7 @@ func printLine(stdout io.Writer, f *usage.Fetcher, statusline bool, maxAge time.
 	if !statusline || len(live) < 2 || scoped != render.ScopedOff {
 		snap, err := f.Cached(maxAge)
 		if err != nil || snap.Stale {
-			refreshInBackground(f, maxAge, configDir)
+			refreshInBackground(f, maxAge, account)
 		}
 		if err == nil {
 			if u, perr := usage.Parse(snap.Body); perr == nil {
@@ -262,6 +292,60 @@ func newFetcher(configDir string) *usage.Fetcher {
 		return c.AccessToken, err
 	}
 	return f
+}
+
+// sourceKey limits what a pane can pass to the source command, which may
+// hand it on to a remote shell, as ssh does.
+var sourceKey = regexp.MustCompile(`^[A-Za-z0-9._@:/+=-]{1,128}$`)
+
+// paneSource returns the pane's @claude-usage-source, or "" when it is unset.
+func paneSource(pane string) (string, error) {
+	out, err := exec.Command("tmux", "show-options", "-pqv", "-t", pane, "@claude-usage-source").Output()
+	if err != nil {
+		return "", fmt.Errorf("reading @claude-usage-source of pane %s: %w", pane, err)
+	}
+	key := strings.TrimSuffix(string(out), "\n")
+	if key != "" && !sourceKey.MatchString(key) {
+		return "", fmt.Errorf("@claude-usage-source of pane %s must be at most 128 letters, digits and ._@:/+=-", pane)
+	}
+	return key, nil
+}
+
+func newSourceFetcher(command, key string) *usage.Fetcher {
+	return &usage.Fetcher{
+		CacheFile: usage.CacheFile("source:" + command + "\x00" + key),
+		Source: func(ctx context.Context) ([]byte, error) {
+			return runSource(ctx, command, key)
+		},
+	}
+}
+
+// runSource runs command with sh, with key as $1 when set. Its stdin is
+// empty, so an ssh asking for a password fails instead of waiting.
+func runSource(ctx context.Context, command, key string) ([]byte, error) {
+	args := []string{"-c", command, "claude-usage"}
+	if key != "" {
+		args = append(args, key)
+	}
+	cmd := exec.CommandContext(ctx, "sh", args...)
+	// An ssh ControlPersist master started by the command keeps stdout open.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			if msg := lastLine(ee.Stderr); msg != "" {
+				return nil, fmt.Errorf("source command failed: %v: %s", err, msg)
+			}
+		}
+		return nil, fmt.Errorf("source command failed: %w", err)
+	}
+	return out, nil
+}
+
+func lastLine(b []byte) string {
+	s := strings.TrimSpace(string(b))
+	return s[strings.LastIndexByte(s, '\n')+1:]
 }
 
 // termWidth returns 0, meaning no limit, when the width is unknown.
