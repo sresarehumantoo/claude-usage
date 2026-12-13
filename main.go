@@ -96,6 +96,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *asJSON {
 		if !json.Valid(snap.Body) {
 			fmt.Fprintf(stderr, "claude-usage: the cached response in %s is not valid JSON\n", f.CacheFile)
+			if err != nil {
+				fmt.Fprintln(stderr, "claude-usage:", err)
+			}
 			return 1
 		}
 		stdout.Write(snap.Body)
@@ -111,6 +114,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	u, perr := usage.Parse(snap.Body)
 	if perr != nil {
 		fmt.Fprintln(stderr, "claude-usage: parsing response:", perr)
+		if err != nil {
+			fmt.Fprintln(stderr, "claude-usage:", err)
+		}
 		return 1
 	}
 	th := render.Thresholds{Warn: *warnAt, Crit: *critAt}

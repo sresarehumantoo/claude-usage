@@ -140,6 +140,17 @@ func TestRunJSONRejectsInvalidCache(t *testing.T) {
 	}
 }
 
+func TestRunInvalidCacheShowsFetchError(t *testing.T) {
+	for _, args := range [][]string{{"--json", "--max-age", "1m"}, {"--max-age", "1m"}} {
+		path := writeCache(t, `{"limits":`, 2*time.Hour)
+		writeFailure(t, path, "usage API returned 401 Unauthorized: the token is expired")
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "401 Unauthorized: the token is expired") {
+			t.Errorf("%v: exit %d, stderr %q, want 1 and the fetch error", args, code, errOut.String())
+		}
+	}
+}
+
 func TestRunJSONWarnsWhenStale(t *testing.T) {
 	const body = `{"limits":[{"kind":"session","percent":5}]}`
 	path := writeCache(t, body, 2*time.Hour)
