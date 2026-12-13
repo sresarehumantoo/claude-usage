@@ -541,7 +541,7 @@ func TestGetWithoutMaxAgeKeepsBackoffCount(t *testing.T) {
 			t.Errorf("Retry-After %q: failure %+v after terminal runs, was %+v; want count 1 and no shorter wait", retryAfter, after, before)
 		}
 
-		after.Until = time.Now().Add(-time.Second)
+		after.Until, after.RetryAfter = time.Now().Add(-time.Second), time.Time{}
 		f.writeFailure(after)
 		f.Get(context.Background(), time.Minute)
 		fl, _ := f.readFailure()
@@ -555,17 +555,21 @@ func TestGetWithoutMaxAgeKeepsBackoffCount(t *testing.T) {
 	}
 }
 
-func TestGetWithoutMaxAgeRecordsRetryAfter(t *testing.T) {
+func TestGetAlwaysHonorsRetryAfter(t *testing.T) {
 	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "600")
 		http.Error(w, "slow down", http.StatusTooManyRequests)
 	})
 	f.Get(context.Background(), 0)
 	fl, ok := f.readFailure()
-	if wait := time.Until(fl.Until); !ok || fl.Count != 0 || wait < 9*time.Minute {
+	if wait := time.Until(fl.RetryAfter); !ok || fl.Count != 0 || wait < 9*time.Minute {
 		t.Fatalf("failure = %+v, %v; want count 0 and a wait of about 10m", fl, ok)
 	}
-	f.Get(context.Background(), time.Minute)
+	for _, maxAge := range []time.Duration{0, time.Minute} {
+		if _, err := f.Get(context.Background(), maxAge); err == nil || !strings.Contains(err.Error(), "retry after") {
+			t.Errorf("max age %v: err = %v", maxAge, err)
+		}
+	}
 	if n := calls.Load(); n != 1 {
 		t.Errorf("server called %d times, want 1", n)
 	}

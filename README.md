@@ -112,7 +112,7 @@ tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_
 
 **403 Forbidden.** The token was refused for usage data. With `CLAUDE_CODE_OAUTH_TOKEN` this may mean that token cannot read usage at all; unset it to use Claude Code's own login.
 
-**429 Too Many Requests.** The usage API is rate limiting you, and cached data is shown meanwhile. The message says when to retry if the API sent `Retry-After` or `--max-age` is nonzero (5m with `--tmux`), and runs with a nonzero `--max-age` wait until then. A plain terminal run calls the API every time.
+**429 Too Many Requests.** The usage API is rate limiting you, and cached data is shown meanwhile. The message says when to retry if the API sent `Retry-After` or `--max-age` is nonzero (5m with `--tmux`). Every run, including a plain terminal run, waits for `Retry-After`, and runs with a nonzero `--max-age` also back off as described for the tmux plugin. Otherwise a plain terminal run calls the API every time.
 
 **No plan limits reported.** The API answered but listed no limits for this login, so there is nothing to draw.
 

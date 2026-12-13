@@ -53,10 +53,10 @@ func CacheFile(account string) string {
 
 // Get returns the usage body, from the cache when it is younger than maxAge.
 // When a fetch fails but a cache exists, it returns the stale snapshot along
-// with the fetch error. With maxAge set, a failed request is not retried for
-// maxAge, doubling with each consecutive failure up to maxBackoff, or for
-// longer if the server sent Retry-After, so a status line redrawing every few
-// seconds cannot keep a rate limit tripped.
+// with the fetch error. A failed request is not retried before the time the
+// server sent in Retry-After. With maxAge set, it is also not retried for
+// maxAge, doubling with each consecutive failure up to maxBackoff, so a status
+// line redrawing every few seconds cannot keep a rate limit tripped.
 func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
 	g := f
 	var cacheErr error
@@ -110,7 +110,7 @@ func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 
 func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, error) {
 	fl, ok := f.readFailure()
-	if maxAge > 0 && ok && time.Now().Before(fl.Until) {
+	if now := time.Now(); ok && (now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)) {
 		return nil, errors.New(fl.Err)
 	}
 	body, retryAfter, err := f.fetch(ctx)
@@ -122,17 +122,17 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	if retryAfter < 0 {
 		return nil, err
 	}
-	// Runs without maxAge ignore the backoff, so they leave its count alone,
-	// but a wait the server asked for still applies to the runs that honor it.
+	// Runs without maxAge ignore the backoff, so they leave its count alone.
 	now := time.Now()
 	next := failure{Until: fl.Until, Count: fl.Count}
-	retryAt := now.Add(retryAfter)
+	if retryAfter > 0 {
+		next.RetryAfter = now.Add(retryAfter)
+	}
+	retryAt := next.RetryAfter
 	if maxAge > 0 {
 		next.Count++
 		next.Until = now.Add(max(backoff(maxAge, next.Count), retryAfter))
 		retryAt = next.Until
-	} else if retryAt.After(next.Until) {
-		next.Until = retryAt
 	}
 	if retryAt.After(now) {
 		err = fmt.Errorf("%w; retry after %s", err, ShortTime(retryAt, now))
@@ -280,10 +280,13 @@ func parseRetryAfter(v string, now time.Time) time.Duration {
 	return min(max(d, 0), maxRetryAfter)
 }
 
+// failure records a failed fetch. Every run waits for RetryAfter, which the
+// server sent; only runs with a max age also wait for Until, the backoff.
 type failure struct {
-	Until time.Time `json:"until"`
-	Err   string    `json:"error"`
-	Count int       `json:"count"`
+	Until      time.Time `json:"until"`
+	RetryAfter time.Time `json:"retry_after,omitzero"`
+	Err        string    `json:"error"`
+	Count      int       `json:"count"`
 }
 
 func (f *Fetcher) failureFile() string {
