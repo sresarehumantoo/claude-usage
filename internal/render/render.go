@@ -95,6 +95,7 @@ func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool
 	var parts []string
 	for _, l := range u.AllLimits() {
 		p := l.Value()
+		expired := l.Expired(now)
 		var s string
 		switch l.Kind {
 		case usage.KindSession:
@@ -102,7 +103,7 @@ func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool
 		case usage.KindWeeklyAll:
 			s = "wk"
 		case usage.KindWeeklyScoped:
-			if scoped != ScopedAlways && (scoped != ScopedWarn || th.Level(p) == 0) {
+			if scoped != ScopedAlways && (scoped != ScopedWarn || expired || th.Level(p) == 0) {
 				continue
 			}
 			s = scopeLabel(l.ScopeName())
@@ -110,6 +111,10 @@ func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool
 				s = "scoped"
 			}
 		default:
+			continue
+		}
+		if expired {
+			parts = append(parts, fmt.Sprintf("#[fg=%s]%s ?", c.Dim, s))
 			continue
 		}
 		// Rounding down keeps the shown number below a threshold until the
@@ -191,12 +196,16 @@ func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, cols int, 
 	for i, l := range limits {
 		p := l.Value()
 		code := levelCodes[th.Level(p)]
+		percent := fmt.Sprintf("%5.1f%%", math.Floor(p*10)/10)
+		if l.Expired(now) {
+			p, code, percent = 0, "2", fmt.Sprintf("%6s", "?")
+		}
 		line := fmt.Sprintf("%-*s  ", width, Label(l))
 		if bar > 0 {
 			filled := int(min(max(p, 0), 100)/100*float64(bar) + 0.5)
 			line += paint(code, strings.Repeat("█", filled)) + paint("2", strings.Repeat("░", bar-filled)) + " "
 		}
-		line += paint(code, fmt.Sprintf("%5.1f%%", math.Floor(p*10)/10))
+		line += paint(code, percent)
 		if resets[i] != "" {
 			line += paint("2", resets[i]+dates[i])
 		}

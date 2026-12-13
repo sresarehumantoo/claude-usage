@@ -3,8 +3,10 @@ package usage
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -58,8 +60,46 @@ func TestLoadCredentialsMissingFile(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("falls back to the Keychain on macOS")
 	}
-	if _, err := LoadCredentials(t.TempDir(), time.Now()); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("err = %v, want not exist", err)
+	if _, err := LoadCredentials(t.TempDir(), time.Now()); !errors.Is(err, os.ErrNotExist) || !errors.Is(err, ErrNoLogin) || strings.Contains(err.Error(), "API key") {
+		t.Errorf("err = %v, want not exist and ErrNoLogin without the API key remark", err)
+	}
+}
+
+func TestParseCredentialsAPIKeyRemark(t *testing.T) {
+	if _, err := ParseCredentials([]byte(`{}`), time.Now()); !errors.Is(err, ErrNoLogin) || !strings.Contains(err.Error(), "API key users have no plan limits") {
+		t.Errorf("err = %v, want ErrNoLogin with the API key remark", err)
+	}
+}
+
+func TestLoadCredentialsKeychainErrors(t *testing.T) {
+	oldGOOS, oldRead := goos, readKeychain
+	t.Cleanup(func() { goos, readKeychain = oldGOOS, oldRead })
+	goos = "darwin"
+	denied := errors.New("exit status 51")
+	for _, c := range []struct {
+		err     error
+		noLogin bool
+	}{
+		{errNoItem, true},
+		{denied, false},
+	} {
+		readKeychain = func(string) ([]byte, error) { return nil, c.err }
+		_, err := LoadCredentials(t.TempDir(), time.Now())
+		if !errors.Is(err, c.err) || errors.Is(err, ErrNoLogin) != c.noLogin {
+			t.Errorf("Keychain error %v: err = %v, want ErrNoLogin %v", c.err, err, c.noLogin)
+		}
+	}
+}
+
+func TestKeychainError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	for code, want := range map[string]error{"44": errNoItem, "51": nil} {
+		err := keychainError(exec.Command("sh", "-c", "exit "+code).Run())
+		if want != nil && !errors.Is(err, want) || want == nil && (err == nil || errors.Is(err, errNoItem)) {
+			t.Errorf("exit %s: got %v", code, err)
+		}
 	}
 }
 
@@ -88,6 +128,15 @@ func TestConfigDir(t *testing.T) {
 		if got := ConfigDir(tt.override); got != tt.want {
 			t.Errorf("ConfigDir(%q) with env %q = %q, want %q", tt.override, tt.env, got, tt.want)
 		}
+	}
+}
+
+func TestLoadCredentialsUnexpandedHome(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	_, err := LoadCredentials("~/.claude-work", time.Now())
+	if err == nil || !strings.Contains(err.Error(), "the shell did not expand") || strings.Contains(err.Error(), "without a home directory") {
+		t.Errorf("err = %v, want one about the unexpanded ~", err)
 	}
 }
 
@@ -145,5 +194,50 @@ func TestLoadCredentialsKeychainService(t *testing.T) {
 	}
 	if asked != "Claude Code-credentials" {
 		t.Errorf("default dir asked for %q", asked)
+	}
+}
+
+func TestLoadCredentialsWithoutHome(t *testing.T) {
+	oldGOOS, oldRead := goos, readKeychain
+	t.Cleanup(func() { goos, readKeychain = oldGOOS, oldRead })
+	readKeychain = func(service string) ([]byte, error) {
+		return []byte(`{"claudeAiOauth":{"accessToken":"tok"}}`), nil
+	}
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir(".claude", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(".claude", ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"cwd"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := CredentialsDir(""); got != "" {
+		t.Errorf("CredentialsDir(\"\") = %q, want \"\"", got)
+	}
+	if got := ConfigDir("~/.claude-work"); got != "~/.claude-work" {
+		t.Errorf("ConfigDir(~/.claude-work) = %q, want it unexpanded", got)
+	}
+
+	if err := os.MkdirAll(filepath.Join("~", ".claude-work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join("~", ".claude-work", ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"planted"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []string{"linux", "darwin"} {
+		goos = g
+		if c, err := LoadCredentials(ConfigDir("~/.claude-work"), time.Now()); err == nil || !strings.Contains(err.Error(), "cannot expand") {
+			t.Errorf("%s: got %q, %v; want an error, not the login under the working directory", g, c.AccessToken, err)
+		}
+	}
+
+	goos = "linux"
+	if c, err := LoadCredentials("", time.Now()); !errors.Is(err, errNoHome) {
+		t.Errorf("got %q, %v; want errNoHome, not the login in the working directory", c.AccessToken, err)
+	}
+	goos = "darwin"
+	if c, err := LoadCredentials("", time.Now()); err != nil || c.AccessToken != "tok" {
+		t.Errorf("got %q, %v; want the default Keychain item", c.AccessToken, err)
 	}
 }

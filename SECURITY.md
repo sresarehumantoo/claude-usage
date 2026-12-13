@@ -6,6 +6,7 @@ claude-usage reads your Claude Code OAuth access token (from `CLAUDE_CODE_OAUTH_
 
 - The token leaking into output, logs, the cache file, error messages, or any host other than the Anthropic API.
 - The cache file being created with permissions that let other local users read it, or being written somewhere unintended.
+- Another local user being able to plant, replace or redirect the cache, lock or failure files, for example through a symlink.
 - The tmux plugin running unintended commands, for example through crafted option values or API response content.
 - Dependency or Go standard library vulnerabilities that are reachable through claude-usage's code paths.
 

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -62,7 +63,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print the raw API response")
 	tmux := fs.Bool("tmux", false, "print a compact line with tmux styles for status-right")
-	maxAge := fs.Duration("max-age", 0, "reuse a cached response younger than this (default 0, or 5m with --tmux)")
+	maxAge := fs.Duration("max-age", 0, "reuse a cached response younger than this (default 0, or 5m with --tmux, which uses at least 1m)")
 	warnAt := fs.Float64("warn", 50, "percent at which a limit shows as warning")
 	critAt := fs.Float64("crit", 80, "percent at which a limit shows as critical")
 	okColor := fs.String("ok-color", "green", "tmux color below --warn")
@@ -91,6 +92,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	if *maxAge < 0 {
+		fmt.Fprintf(stderr, "invalid value %q for flag -max-age: must not be negative\n", fs.Lookup("max-age").Value)
+		fs.Usage()
+		return 2
+	}
 	if *showVersion {
 		fmt.Fprintln(stdout, "claude-usage", buildVersion())
 		return 0
@@ -100,11 +106,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *tmux && !maxAgeSet {
 		*maxAge = 5 * time.Minute
 	}
+	// Every tmux client runs this on every redraw, so without a floor they
+	// would call the API several times a minute between them.
+	if *tmux {
+		*maxAge = max(*maxAge, time.Minute)
+	}
 
 	f := newFetcher(*configDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	snap, err := f.Get(ctx, *maxAge)
+	if snap.CacheErr != nil && !*tmux && !errors.Is(err, snap.CacheErr) {
+		fmt.Fprintln(stderr, "claude-usage: not using the cache:", snap.CacheErr)
+	}
 	if snap.Body == nil {
 		// An empty segment keeps the status line clean for API-key logins;
 		// running claude-usage in a terminal shows why.

@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +55,15 @@ func TestRunBadFlag(t *testing.T) {
 	}
 }
 
+func TestRunNegativeMaxAge(t *testing.T) {
+	for _, args := range [][]string{{"--max-age", "-1m"}, {"--tmux", "--max-age=-1s"}} {
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "must not be negative") {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q; want 2 and an error", args, code, out.String(), errOut.String())
+		}
+	}
+}
+
 func TestRunHelp(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"--help"}, &out, &errOut); code != 0 {
@@ -61,7 +73,7 @@ func TestRunHelp(t *testing.T) {
 	if strings.Contains(help, "-1ns") {
 		t.Errorf("help shows the internal --max-age default:\n%s", help)
 	}
-	for _, s := range []string{"(default 0, or 5m with --tmux)", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "NO_COLOR", "COLUMNS", "Keychain", "Exit status"} {
+	for _, s := range []string{"(default 0, or 5m with --tmux, which uses at least 1m)", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "NO_COLOR", "COLUMNS", "Keychain", "Exit status"} {
 		if !strings.Contains(help, s) {
 			t.Errorf("help lacks %q:\n%s", s, help)
 		}
@@ -78,6 +90,34 @@ func TestRunTmuxMaxAgeDefault(t *testing.T) {
 	out.Reset()
 	if code := run([]string{"--tmux", "--max-age", "1m"}, &out, &errOut); code != 0 || !strings.HasSuffix(strings.TrimSuffix(out.String(), "#[fg=default]"), "?") {
 		t.Errorf("--max-age 1m: exit %d, stdout %q, want the cache as stale", code, out.String())
+	}
+}
+
+func TestRunTmuxMaxAgeFloor(t *testing.T) {
+	for _, maxAge := range []string{"0", "30s"} {
+		path := writeCache(t, `{"limits":[{"kind":"session","percent":5}]}`, 40*time.Second)
+		writeFailure(t, path, "usage API returned 500 Internal Server Error")
+		var out, errOut bytes.Buffer
+		if code := run([]string{"--tmux", "--max-age", maxAge}, &out, &errOut); code != 0 || strings.HasSuffix(strings.TrimSuffix(out.String(), "#[fg=default]"), "?") {
+			t.Errorf("--max-age %s: exit %d, stdout %q, want the 40s old cache as fresh", maxAge, code, out.String())
+		}
+	}
+}
+
+func TestRunWithoutCacheDirDoesNotFetchWithMaxAge(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
+	for _, v := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
+		t.Setenv(v, "")
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--tmux"}, &out, &errOut); code != 0 || out.Len() != 0 {
+		t.Errorf("--tmux: exit %d, stdout %q", code, out.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code := run([]string{"--max-age", "1m"}, &out, &errOut)
+	if msg := errOut.String(); code != 1 || strings.Count(msg, "claude-usage:") != 1 || !strings.Contains(msg, "set HOME or XDG_CACHE_HOME") || !strings.Contains(msg, "run without --max-age") || strings.Contains(msg, "proxyconnect") {
+		t.Errorf("--max-age 1m: exit %d, stderr %q; want 1, one error and no request", code, msg)
 	}
 }
 
@@ -109,17 +149,62 @@ func TestRunTmuxWithoutLoginPrintsNothing(t *testing.T) {
 	}
 }
 
+func TestRunWithoutLoginIgnoresCache(t *testing.T) {
+	for _, creds := range []string{`{}`, ""} {
+		if creds == "" && runtime.GOOS == "darwin" {
+			continue
+		}
+		runWithoutLogin(t, creds)
+	}
+}
+
+// runWithoutLogin checks that an old cache is not shown when the credentials
+// file holds creds, or does not exist when creds is empty.
+func runWithoutLogin(t *testing.T, creds string) {
+	t.Helper()
+	dir, cache := t.TempDir(), t.TempDir()
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", dir)
+	t.Setenv("XDG_CACHE_HOME", cache)
+	t.Setenv("HOME", cache)
+	t.Setenv("LocalAppData", cache)
+	if creds != "" {
+		if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(creds), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := usage.CacheFile(dir)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"limits":[{"kind":"session","percent":5}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--tmux"}, {}, {"--json"}} {
+		var out, errOut bytes.Buffer
+		code := run(args, &out, &errOut)
+		if out.Len() != 0 || len(args) == 0 && code != 1 {
+			t.Errorf("credentials %q, %v: exit %d, stdout %q, want nothing", creds, args, code, out.String())
+		}
+	}
+}
+
+const testToken = "sk-ant-oat01-test"
+
 // writeCache seeds the response cache. To keep run from calling the API, pass
 // a --max-age longer than age, or call writeFailure and pass any --max-age.
 func writeCache(t *testing.T, body string, age time.Duration) string {
 	t.Helper()
-	const token = "sk-ant-oat01-test"
 	dir := t.TempDir()
-	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
 	t.Setenv("XDG_CACHE_HOME", dir)
 	t.Setenv("HOME", dir)
 	t.Setenv("LocalAppData", dir)
-	path := usage.CacheFile("token:" + token)
+	path := usage.CacheFile("token:" + testToken)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +220,8 @@ func writeCache(t *testing.T, body string, age time.Duration) string {
 
 func writeFailure(t *testing.T, cache, msg string) {
 	t.Helper()
-	b := fmt.Sprintf(`{"until":%q,"error":%q,"count":1}`, time.Now().Add(time.Hour).Format(time.RFC3339), msg)
+	sum := sha256.Sum256([]byte(testToken))
+	b := fmt.Sprintf(`{"until":%q,"error":%q,"count":1,"token":%q}`, time.Now().Add(time.Hour).Format(time.RFC3339), msg, hex.EncodeToString(sum[:8]))
 	if err := os.WriteFile(cache+".failed", []byte(b), 0o600); err != nil {
 		t.Fatal(err)
 	}

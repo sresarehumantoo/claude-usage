@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func loadFixture(t *testing.T) *Usage {
@@ -256,6 +257,23 @@ func TestWindowPrefersUtilizationPrecise(t *testing.T) {
 		}
 		if got := u.AllLimits()[0].Value(); got != tt.want {
 			t.Errorf("%s: got %v, want %v", tt.window, got, tt.want)
+		}
+	}
+}
+
+func TestLimitExpired(t *testing.T) {
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		resetsAt *time.Time
+		want     bool
+	}{
+		{nil, false},
+		{new(now.Add(-time.Minute)), true},
+		{new(now), true},
+		{new(now.Add(time.Minute)), false},
+	} {
+		if got := (Limit{ResetsAt: c.resetsAt}).Expired(now); got != c.want {
+			t.Errorf("resets at %v: Expired = %v, want %v", c.resetsAt, got, c.want)
 		}
 	}
 }

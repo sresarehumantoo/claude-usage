@@ -15,8 +15,10 @@ import (
 )
 
 var (
-	ErrNoLogin = errors.New("no Claude subscription login found (API key users have no plan limits)")
+	ErrNoLogin = errors.New("no Claude subscription login found")
 	ErrExpired = errors.New("access token expired; start `claude` once to refresh it")
+	errNoHome  = errors.New("no home directory to find .claude in; set CLAUDE_CONFIG_DIR or --config-dir")
+	errNoItem  = errors.New("no such item")
 )
 
 const keychainService = "Claude Code-credentials"
@@ -30,19 +32,33 @@ type Credentials struct {
 var (
 	goos         = runtime.GOOS
 	readKeychain = func(service string) ([]byte, error) {
-		return exec.Command("security", "find-generic-password", "-s", service, "-w").Output()
+		out, err := exec.Command("security", "find-generic-password", "-s", service, "-w").Output()
+		return out, keychainError(err)
 	}
 )
 
-// ConfigDir returns override, with a leading ~ expanded, or else
-// CLAUDE_CONFIG_DIR, or "" when neither is set and Claude Code uses its
-// default.
+// keychainError maps exit status 44, errSecItemNotFound, to errNoItem, so
+// that a missing item reads as no login while a denied one stays an error.
+func keychainError(err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 44 {
+		return errNoItem
+	}
+	return err
+}
+
+// ConfigDir returns override, with a leading ~ expanded when the home
+// directory is known, or else CLAUDE_CONFIG_DIR, or "" when neither is set and
+// Claude Code uses its default.
 func ConfigDir(override string) string {
 	if override == "" {
 		return os.Getenv("CLAUDE_CONFIG_DIR")
 	}
-	if override == "~" || strings.HasPrefix(override, "~") && os.IsPathSeparator(override[1]) {
-		home, _ := os.UserHomeDir()
+	if homeRelative(override) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return override
+		}
 		if runtime.GOOS == "windows" {
 			return filepath.Join(home, override[1:])
 		}
@@ -52,12 +68,20 @@ func ConfigDir(override string) string {
 	return override
 }
 
-// CredentialsDir is the directory holding .credentials.json for configDir.
+func homeRelative(dir string) bool {
+	return dir == "~" || strings.HasPrefix(dir, "~") && os.IsPathSeparator(dir[1])
+}
+
+// CredentialsDir is the directory holding .credentials.json for configDir, or
+// "" for the default when the home directory is unknown.
 func CredentialsDir(configDir string) string {
 	if configDir != "" {
 		return configDir
 	}
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
 	return filepath.Join(home, ".claude")
 }
 
@@ -76,12 +100,31 @@ func KeychainService(configDir string) string {
 // ConfigDir), falling back to the Keychain on macOS. It never refreshes the
 // token: that would rotate the refresh token out from under Claude Code.
 func LoadCredentials(configDir string, now time.Time) (Credentials, error) {
-	path := filepath.Join(CredentialsDir(configDir), ".credentials.json")
-	data, err := os.ReadFile(path)
+	// Reading a leading ~ relative to the working directory could pick up a
+	// planted login.
+	if homeRelative(configDir) {
+		if _, err := os.UserHomeDir(); err != nil {
+			return Credentials{}, fmt.Errorf("cannot expand %s without a home directory; use an absolute path", configDir)
+		}
+		return Credentials{}, fmt.Errorf("config directory %s starts with a ~ the shell did not expand; use an absolute path", configDir)
+	}
+	dir := CredentialsDir(configDir)
+	if dir == "" && goos != "darwin" {
+		return Credentials{}, errNoHome
+	}
+	path := filepath.Join(dir, ".credentials.json")
+	var data []byte
+	err := os.ErrNotExist
+	if dir != "" {
+		data, err = os.ReadFile(path)
+	}
 	if errors.Is(err, os.ErrNotExist) && goos == "darwin" {
 		service := KeychainService(configDir)
 		data, err = readKeychain(service)
 		path = "the macOS Keychain (" + service + ")"
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errNoItem) {
+		return Credentials{}, fmt.Errorf("%w: reading %s: %w (log in with `claude` first)", ErrNoLogin, path, err)
 	}
 	if err != nil {
 		return Credentials{}, fmt.Errorf("reading %s: %w (log in with `claude` first)", path, err)
@@ -101,7 +144,7 @@ func ParseCredentials(data []byte, now time.Time) (Credentials, error) {
 		return Credentials{}, err
 	}
 	if f.OAuth == nil || f.OAuth.AccessToken == "" {
-		return Credentials{}, ErrNoLogin
+		return Credentials{}, fmt.Errorf("%w (API key users have no plan limits)", ErrNoLogin)
 	}
 	if f.OAuth.ExpiresAt > 0 && now.UnixMilli() >= f.OAuth.ExpiresAt {
 		return Credentials{}, ErrExpired

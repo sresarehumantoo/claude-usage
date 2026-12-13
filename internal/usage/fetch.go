@@ -2,6 +2,7 @@ package usage
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -17,16 +18,23 @@ import (
 
 const DefaultURL = "https://api.anthropic.com/api/oauth/usage"
 
+const maxBody = 1 << 20
+
+var errNoCacheDir = errors.New("no user cache directory")
+
 type Fetcher struct {
 	URL    string
 	Client *http.Client
-	// CacheFile holds the last response; empty disables caching.
+	// CacheFile holds the last response; empty disables caching, and with it
+	// every fetch with a max age.
 	CacheFile string
 	// Token supplies the access token, and is only called on a cache miss.
 	Token func() (string, error)
 	// EnvToken means Token comes from CLAUDE_CODE_OAUTH_TOKEN, which changes
 	// the advice given for 401 and 403 responses.
 	EnvToken bool
+
+	root *os.Root
 }
 
 type Snapshot struct {
@@ -34,28 +42,67 @@ type Snapshot struct {
 	FetchedAt time.Time
 	// Stale is set when the fetch failed and Body came from an older cache.
 	Stale bool
+	// CacheErr says why the cache directory was not used.
+	CacheErr error
 }
 
-// CacheFile is a per-account cache path under the user cache directory, so
-// two logins never see each other's numbers.
-func CacheFile(account string) string {
+// CacheFile is the cache path under the user cache directory for key, a
+// config directory or "token:" followed by the token. The cache follows the
+// directory, not the login in it, so after switching accounts in one directory
+// the previous account's numbers can still be shown. It returns "", which
+// turns caching off, when there is no user cache directory.
+func CacheFile(key string) string {
 	dir, err := os.UserCacheDir()
-	if err != nil {
-		dir = os.TempDir()
+	if err != nil || !filepath.IsAbs(dir) {
+		return ""
 	}
-	sum := sha256.Sum256([]byte(account))
+	sum := sha256.Sum256([]byte(key))
 	return filepath.Join(dir, "claude-usage", "usage-"+hex.EncodeToString(sum[:6])+".json")
 }
 
 // Get returns the usage body, from the cache when it is younger than maxAge.
+// With maxAge set it needs a usable cache, and fails without one.
 // When a fetch fails but a cache exists, it returns the stale snapshot along
-// with the fetch error. With maxAge set, a failed request is not retried for
-// maxAge, doubling with each consecutive failure up to maxBackoff, or for
-// longer if the server sent Retry-After, so a status line redrawing every few
-// seconds cannot keep a rate limit tripped.
+// with the fetch error, unless the error is ErrNoLogin or the cache is older
+// than maxStale. A failed request is not retried before the time the
+// server sent in Retry-After. With maxAge set, it is also not retried for
+// maxAge, doubling with each consecutive failure up to maxBackoff, so a status
+// line redrawing every few seconds cannot keep a rate limit tripped.
 func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
+	g := *f
+	var cacheErr error
+	if f.CacheFile != "" {
+		if g.root, cacheErr = openCache(filepath.Dir(f.CacheFile)); cacheErr == nil {
+			defer g.root.Close()
+		}
+	}
+	// The cache is what throttles runs with a max age, such as every tmux
+	// client on every redraw, so without it they don't call the API at all.
+	if g.root == nil && maxAge > 0 {
+		reason, hint := cacheErr, "make it a directory only you can write to"
+		if reason == nil {
+			reason, hint = errNoCacheDir, "set HOME or XDG_CACHE_HOME (LocalAppData on Windows)"
+		}
+		return Snapshot{CacheErr: cacheErr}, cleanError{fmt.Errorf("not calling the usage API without a cache to throttle it: %w; %s, or run without --max-age", reason, hint)}
+	}
+	snap, err := g.get(ctx, maxAge)
+	snap.CacheErr = cacheErr
+	if err != nil {
+		err = cleanError{err}
+	}
+	return snap, err
+}
+
+// cleanError strips control characters from an error's text, which can carry
+// a server's or proxy's reason phrase.
+type cleanError struct{ err error }
+
+func (e cleanError) Error() string { return stripControl(e.err.Error()) }
+func (e cleanError) Unwrap() error { return e.err }
+
+func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
 	cached, cachedAt, cacheErr := f.readCache()
-	if cacheErr == nil && maxAge > 0 && time.Since(cachedAt) < maxAge {
+	if cacheErr == nil && fresh(cachedAt, maxAge) {
 		return Snapshot{Body: cached, FetchedAt: cachedAt}, nil
 	}
 
@@ -64,7 +111,7 @@ func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 		defer unlock()
 		// Another process may have fetched while this one waited for the lock.
 		cached, cachedAt, cacheErr = f.readCache()
-		if cacheErr == nil && maxAge > 0 && time.Since(cachedAt) < maxAge {
+		if cacheErr == nil && fresh(cachedAt, maxAge) {
 			return Snapshot{Body: cached, FetchedAt: cachedAt}, nil
 		}
 		var body []byte
@@ -73,33 +120,95 @@ func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 			return Snapshot{Body: body, FetchedAt: time.Now()}, nil
 		}
 	}
-	if cacheErr == nil {
+	// Without a login there is no account for the cache to belong to.
+	if cacheErr == nil && !errors.Is(err, ErrNoLogin) && time.Since(cachedAt).Abs() <= maxStale {
 		return Snapshot{Body: cached, FetchedAt: cachedAt, Stale: true}, err
 	}
 	return Snapshot{}, err
 }
 
+// fresh treats a cache from the future as stale, since its age is unknown.
+func fresh(cachedAt time.Time, maxAge time.Duration) bool {
+	age := time.Since(cachedAt)
+	return age >= 0 && age < maxAge
+}
+
 func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, error) {
+	now := time.Now()
 	fl, ok := f.readFailure()
-	if maxAge > 0 && ok && time.Now().Before(fl.Until) {
-		return nil, errors.New(fl.Err)
-	}
-	body, retryAfter, err := f.fetch(ctx)
-	if err != nil {
-		if retryAfter >= 0 {
-			n := fl.Count + 1
-			now := time.Now()
-			until := now.Add(max(backoff(maxAge, n), retryAfter))
-			if until.After(now) {
-				err = fmt.Errorf("%w; retry after %s", err, ShortTime(until, now))
-			}
-			f.writeFailure(failure{Until: until, Err: err.Error(), Count: n})
+	fl = fl.clamp(now, maxAge)
+	// Loading the token can run security on macOS, so a backoff is honored
+	// without it. Only a refused token can be cured by a new one, so only then
+	// is the token checked, and at most once per tokenRetry.
+	var token string
+	loaded := false
+	if ok && (now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)) {
+		refused := fl.Status == http.StatusUnauthorized || fl.Status == http.StatusForbidden
+		if fl.TokenErr || !refused || now.Before(fl.RetryAfter) || now.Before(fl.Checked.Add(tokenRetry)) {
+			return nil, fl.err()
 		}
-		return nil, err
+		t, err := f.Token()
+		if errors.Is(err, ErrNoLogin) {
+			// The refused token's backoff is moot once its login is gone.
+			fl.TokenErr, fl.NoLogin, fl.Err = true, true, stripControl(err.Error())
+			fl.Until = now.Add(min(maxAge, tokenRetry))
+			f.writeFailure(fl)
+			return nil, err
+		}
+		if err != nil || tokenID(t) == fl.Token {
+			fl.Checked = now
+			f.writeFailure(fl)
+			return nil, fl.err()
+		}
+		token, loaded = t, true
 	}
-	f.writeCache(body)
-	f.clearFailure()
-	return body, nil
+	if !loaded {
+		t, err := f.Token()
+		if err != nil {
+			// This keeps the backoff of an outage going on meanwhile.
+			if maxAge > 0 {
+				fl.TokenErr, fl.NoLogin, fl.Err = true, errors.Is(err, ErrNoLogin), stripControl(err.Error())
+				if until := now.Add(min(maxAge, tokenRetry)); until.After(fl.Until) {
+					fl.Until = until
+				}
+				f.writeFailure(fl)
+			}
+			return nil, err
+		}
+		token = t
+	}
+	// A new token, such as one Claude Code just refreshed, resets the backoff
+	// but not the server's Retry-After, which is for the account.
+	id := tokenID(token)
+	if fl.Token != id {
+		fl.Until, fl.Count = time.Time{}, 0
+	}
+	body, status, retryAfter, err := f.fetch(ctx, token)
+	if err == nil {
+		f.writeCache(body)
+		f.clearFailure()
+		return body, nil
+	}
+	// Runs without maxAge ignore the backoff, so they leave its count alone.
+	now = time.Now()
+	next := failure{Until: fl.Until, Count: fl.Count, Token: id, Status: status, Checked: now}
+	if retryAfter > 0 {
+		next.RetryAfter = now.Add(retryAfter)
+	}
+	retryAt := next.RetryAfter
+	if maxAge > 0 {
+		next.Count++
+		next.Until = now.Add(max(backoff(maxAge, next.Count), retryAfter))
+		retryAt = next.Until
+	}
+	if retryAt.After(now) {
+		err = fmt.Errorf("%w; retry after %s", err, ShortTime(retryAt, now))
+	}
+	if maxAge > 0 || retryAfter > 0 {
+		next.Err = stripControl(err.Error())
+		f.writeFailure(next)
+	}
+	return nil, err
 }
 
 // ShortTime formats t in now's location as 15:04, adding the date when t is
@@ -114,12 +223,60 @@ func ShortTime(t, now time.Time) string {
 
 const maxBackoff = 30 * time.Minute
 
+// maxStale is the oldest cache shown after a failed fetch. A day rides out an
+// outage, but by then the session limit has reset several times and the
+// weekly one may be far off.
+const maxStale = 24 * time.Hour
+
+// tokenRetry is how long runs with a max age wait after failing to load the
+// token. It is short, so that logging in shows up soon.
+const tokenRetry = time.Minute
+
 func backoff(base time.Duration, failures int) time.Duration {
 	d := base
 	for i := 1; i < failures && d < maxBackoff; i++ {
 		d = min(2*d, maxBackoff)
 	}
 	return d
+}
+
+// openCache creates the cache directory and opens it as a root, so that later
+// operations stay in the directory that was checked even if its path is
+// swapped. It refuses a directory another user could plant or replace files
+// in.
+func openCache(dir string) (*os.Root, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkCacheDir(dir, root); err != nil {
+		root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+func checkCacheDir(dir string, root *os.Root) error {
+	fi, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	li, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	switch {
+	case li.Mode()&os.ModeSymlink != 0:
+		return fmt.Errorf("%s is a symlink", dir)
+	case li.Mode().Type() != os.ModeDir:
+		return fmt.Errorf("%s is not a directory", dir)
+	case !os.SameFile(fi, li):
+		return fmt.Errorf("%s was replaced while it was opened", dir)
+	}
+	return checkOwner(dir, fi)
 }
 
 var errLocked = errors.New("locked by another process")
@@ -129,10 +286,10 @@ var errLocked = errors.New("locked by another process")
 // while another process holds the lock; any other problem skips locking.
 func (f *Fetcher) lock(ctx context.Context) (func(), error) {
 	noop := func() {}
-	if f.CacheFile == "" || os.MkdirAll(filepath.Dir(f.CacheFile), 0o700) != nil {
+	if f.root == nil {
 		return noop, nil
 	}
-	lf, err := os.OpenFile(f.CacheFile+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	lf, err := openFile(f.root, filepath.Base(f.CacheFile)+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return noop, nil
 	}
@@ -154,36 +311,35 @@ func (f *Fetcher) lock(ctx context.Context) (func(), error) {
 	}
 }
 
-// fetch returns retryAfter < 0 when it failed before sending a request, so
-// that a missing login is not throttled.
-func (f *Fetcher) fetch(ctx context.Context) (body []byte, retryAfter time.Duration, err error) {
-	token, err := f.Token()
-	if err != nil {
-		return nil, -1, err
-	}
+// fetch returns status 0 when no response arrived.
+func (f *Fetcher) fetch(ctx context.Context, token string) (body []byte, status int, retryAfter time.Duration, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
 	if err != nil {
-		return nil, -1, err
+		return nil, 0, 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
 	req.Header.Set("User-Agent", "claude-usage")
-	resp, err := f.Client.Do(req)
+	// net/http keeps Authorization on a redirect to the same host, even from
+	// https to http, so a redirect is a failed fetch instead.
+	client := *f.Client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	defer resp.Body.Close()
-	body, err = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err = io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
-		return nil, 0, err
+		return nil, resp.StatusCode, 0, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), f.statusError(resp)
+		return nil, resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), f.statusError(resp)
 	}
 	if _, err := Parse(body); err != nil {
-		return nil, 0, fmt.Errorf("unexpected usage API response: %w", err)
+		return nil, resp.StatusCode, 0, fmt.Errorf("unexpected usage API response: %w", err)
 	}
-	return body, 0, nil
+	return body, resp.StatusCode, 0, nil
 }
 
 func (f *Fetcher) statusError(resp *http.Response) error {
@@ -202,20 +358,61 @@ func (f *Fetcher) statusError(resp *http.Response) error {
 	return err
 }
 
+// maxRetryAfter caps the wait a server can ask for. It covers any plausible
+// rate limit window, and a bogus value then costs one request an hour instead
+// of stopping fetches for good.
+const maxRetryAfter = time.Hour
+
 func parseRetryAfter(v string, now time.Time) time.Duration {
-	if secs, err := strconv.Atoi(v); err == nil && secs > 0 {
-		return time.Duration(secs) * time.Second
+	var d time.Duration
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
+		d = time.Duration(min(secs, int64(maxRetryAfter/time.Second))) * time.Second
+	} else if t, err := http.ParseTime(v); err == nil {
+		d = t.Sub(now)
 	}
-	if t, err := http.ParseTime(v); err == nil && t.After(now) {
-		return t.Sub(now)
-	}
-	return 0
+	return min(max(d, 0), maxRetryAfter)
 }
 
+// failure records a failed fetch. Every run waits for RetryAfter, which the
+// server sent; only runs with a max age also wait for Until, the backoff.
 type failure struct {
-	Until time.Time `json:"until"`
-	Err   string    `json:"error"`
-	Count int       `json:"count"`
+	Until      time.Time `json:"until"`
+	RetryAfter time.Time `json:"retry_after,omitzero"`
+	Err        string    `json:"error"`
+	Count      int       `json:"count"`
+	// Token identifies the token that failed, without revealing it.
+	Token string `json:"token"`
+	// Status is the HTTP status of the failed request, and Checked when the
+	// token was last loaded for it.
+	Status  int       `json:"status,omitempty"`
+	Checked time.Time `json:"checked,omitzero"`
+	// TokenErr means loading the token failed, NoLogin because there is none.
+	TokenErr bool `json:"token_error,omitempty"`
+	NoLogin  bool `json:"no_login,omitempty"`
+}
+
+func (fl failure) err() error {
+	if fl.NoLogin {
+		return ErrNoLogin
+	}
+	return errors.New(fl.Err)
+}
+
+// clamp shortens waits beyond the longest one refresh sets, as after the clock
+// was set back.
+func (fl failure) clamp(now time.Time, maxAge time.Duration) failure {
+	if limit := now.Add(max(maxAge, maxRetryAfter)); fl.Until.After(limit) {
+		fl.Until = limit
+	}
+	if limit := now.Add(maxRetryAfter); fl.RetryAfter.After(limit) {
+		fl.RetryAfter = limit
+	}
+	return fl
+}
+
+func tokenID(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:8])
 }
 
 func (f *Fetcher) failureFile() string {
@@ -224,10 +421,10 @@ func (f *Fetcher) failureFile() string {
 
 func (f *Fetcher) readFailure() (failure, bool) {
 	var fl failure
-	if f.CacheFile == "" {
+	if f.root == nil {
 		return fl, false
 	}
-	b, err := os.ReadFile(f.failureFile())
+	b, _, err := readFile(f.root, filepath.Base(f.failureFile()))
 	if err != nil || json.Unmarshal(b, &fl) != nil {
 		return fl, false
 	}
@@ -235,49 +432,73 @@ func (f *Fetcher) readFailure() (failure, bool) {
 }
 
 func (f *Fetcher) writeFailure(fl failure) {
-	if f.CacheFile == "" {
+	if f.root == nil {
 		return
 	}
 	b, _ := json.Marshal(fl)
-	if os.MkdirAll(filepath.Dir(f.CacheFile), 0o700) == nil {
-		_ = os.WriteFile(f.failureFile(), b, 0o600)
-	}
+	writeFile(f.root, filepath.Base(f.failureFile()), b)
 }
 
 func (f *Fetcher) clearFailure() {
-	if f.CacheFile != "" {
-		os.Remove(f.failureFile())
+	if f.root != nil {
+		_ = f.root.Remove(filepath.Base(f.failureFile()))
 	}
 }
 
 func (f *Fetcher) readCache() ([]byte, time.Time, error) {
-	if f.CacheFile == "" {
+	if f.root == nil {
 		return nil, time.Time{}, os.ErrNotExist
 	}
-	st, err := os.Stat(f.CacheFile)
-	if err != nil {
-		return nil, time.Time{}, err
-	}
-	body, err := os.ReadFile(f.CacheFile)
-	return body, st.ModTime(), err
+	return readFile(f.root, filepath.Base(f.CacheFile))
 }
 
 // writeCache is best effort: a failed write only costs the next call a fetch.
 func (f *Fetcher) writeCache(body []byte) {
-	if f.CacheFile == "" {
-		return
+	if f.root != nil {
+		writeFile(f.root, filepath.Base(f.CacheFile), body)
 	}
-	dir := filepath.Dir(f.CacheFile)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return
+}
+
+func openFile(root *os.Root, name string, flag int, perm os.FileMode) (*os.File, error) {
+	file, err := root.OpenFile(name, flag|nonblock, perm)
+	if err != nil {
+		return nil, err
 	}
-	tmp, err := os.CreateTemp(dir, "usage-*.tmp")
+	if fi, err := file.Stat(); err != nil || !fi.Mode().IsRegular() {
+		file.Close()
+		return nil, fmt.Errorf("%s is not a regular file", name)
+	}
+	return file, nil
+}
+
+func readFile(root *os.Root, name string) ([]byte, time.Time, error) {
+	file, err := openFile(root, name, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer file.Close()
+	st, err := file.Stat()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	b, err := io.ReadAll(io.LimitReader(file, maxBody+1))
+	if err == nil && len(b) > maxBody {
+		err = fmt.Errorf("%s is larger than %d bytes", name, maxBody)
+	}
+	return b, st.ModTime(), err
+}
+
+// writeFile replaces name with a new file instead of writing through it, so a
+// symlink at name is replaced rather than followed.
+func writeFile(root *os.Root, name string, data []byte) {
+	tmp := name + "-" + rand.Text() + ".tmp"
+	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return
 	}
-	_, werr := tmp.Write(body)
-	cerr := tmp.Close()
-	if werr != nil || cerr != nil || os.Rename(tmp.Name(), f.CacheFile) != nil {
-		os.Remove(tmp.Name())
+	_, werr := file.Write(data)
+	cerr := file.Close()
+	if werr != nil || cerr != nil || root.Rename(tmp, name) != nil {
+		_ = root.Remove(tmp)
 	}
 }

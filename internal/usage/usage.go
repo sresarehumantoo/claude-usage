@@ -142,19 +142,24 @@ func parseExtraUsage(raw json.RawMessage) *ExtraUsage {
 
 const maxLabel = 64
 
-// clean makes a string from the API or the cache safe to print: control
-// characters would let it inject terminal escape sequences.
+// clean makes a label from the API or the cache safe to print.
 func clean(s string) string {
-	s = strings.Map(func(r rune) rune {
+	s = stripControl(s)
+	if r := []rune(s); len(r) > maxLabel {
+		s = string(r[:maxLabel])
+	}
+	return s
+}
+
+// stripControl removes control characters, which would let text from the API
+// or the cache inject terminal escape sequences.
+func stripControl(s string) string {
+	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return -1
 		}
 		return r
 	}, s)
-	if r := []rune(s); len(r) > maxLabel {
-		s = string(r[:maxLabel])
-	}
-	return s
 }
 
 func text(raw json.RawMessage) string {
@@ -195,6 +200,12 @@ func (l Limit) Value() float64 {
 		return *l.PercentPrecise
 	}
 	return l.Percent
+}
+
+// Expired reports whether the limit has reset since it was reported, so that
+// its percentage is no longer known.
+func (l Limit) Expired(now time.Time) bool {
+	return l.ResetsAt != nil && !l.ResetsAt.After(now)
 }
 
 func (l Limit) ScopeName() string {
