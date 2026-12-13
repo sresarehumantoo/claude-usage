@@ -103,6 +103,7 @@ func newFetcher() *usage.Fetcher {
 	if tok := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" {
 		f.CacheFile = usage.CacheFile("token:" + tok)
 		f.Token = func() (string, error) { return tok, nil }
+		f.EnvToken = true
 		return f
 	}
 	dir := usage.ConfigDir()

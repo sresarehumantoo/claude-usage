@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -254,6 +255,79 @@ func TestGetErrorWithoutCache(t *testing.T) {
 	snap, err := f.Get(context.Background(), time.Minute)
 	if err == nil || snap.Body != nil {
 		t.Fatalf("got %q, %v; want an error and no body", snap.Body, err)
+	}
+}
+
+func TestGetStatusErrorMessages(t *testing.T) {
+	const secret = "sk-ant-oat01-secret"
+	for _, c := range []struct {
+		name     string
+		status   int
+		envToken bool
+		want     []string
+		notWant  []string
+	}{
+		{"401", http.StatusUnauthorized, false, []string{"401 Unauthorized", "expired or invalid", "start `claude` once"}, nil},
+		{"401 env", http.StatusUnauthorized, true, []string{"401 Unauthorized", "CLAUDE_CODE_OAUTH_TOKEN is expired or invalid"}, []string{"start `claude`"}},
+		{"403", http.StatusForbidden, false, []string{"403 Forbidden"}, []string{"CLAUDE_CODE_OAUTH_TOKEN"}},
+		{"403 env", http.StatusForbidden, true, []string{"403 Forbidden", "CLAUDE_CODE_OAUTH_TOKEN may not have access to usage data"}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "echo "+r.Header.Get("Authorization"), c.status)
+			})
+			f.Token = func() (string, error) { return secret, nil }
+			f.EnvToken = c.envToken
+			_, err := f.Get(context.Background(), 0)
+			if err == nil {
+				t.Fatal("want an error")
+			}
+			msg := err.Error()
+			for _, s := range c.want {
+				if !strings.Contains(msg, s) {
+					t.Errorf("%q lacks %q", msg, s)
+				}
+			}
+			for _, s := range append(c.notWant, secret, "Bearer") {
+				if strings.Contains(msg, s) {
+					t.Errorf("%q contains %q", msg, s)
+				}
+			}
+		})
+	}
+}
+
+func TestGetRateLimitSaysWhenToRetry(t *testing.T) {
+	const secret = "sk-ant-oat01-secret"
+	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "600")
+		http.Error(w, "echo "+r.Header.Get("Authorization"), http.StatusTooManyRequests)
+	})
+	f.Token = func() (string, error) { return secret, nil }
+	// The second call is served from the failure marker during backoff.
+	for i, maxAge := range []time.Duration{0, time.Minute} {
+		_, err := f.Get(context.Background(), maxAge)
+		if err == nil {
+			t.Fatalf("call %d: want an error", i)
+		}
+		msg := err.Error()
+		at := time.Now().Add(10 * time.Minute).Local()
+		want, prev := "retry after "+at.Format("15:04"), "retry after "+at.Add(-time.Minute).Format("15:04")
+		if !strings.Contains(msg, "429 Too Many Requests") || !strings.Contains(msg, want) && !strings.Contains(msg, prev) {
+			t.Errorf("call %d: %q, want the status and %q", i, msg, want)
+		}
+		if strings.Contains(msg, secret) {
+			t.Errorf("call %d: %q contains the token", i, msg)
+		}
+	}
+}
+
+func TestGetRateLimitWithoutRetryAfter(t *testing.T) {
+	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	})
+	if _, err := f.Get(context.Background(), 0); err == nil || strings.Contains(err.Error(), "retry after") {
+		t.Errorf("err = %v, want no retry time without Retry-After or backoff", err)
 	}
 }
 

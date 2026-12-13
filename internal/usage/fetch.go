@@ -25,6 +25,9 @@ type Fetcher struct {
 	CacheFile string
 	// Token supplies the access token, and is only called on a cache miss.
 	Token func() (string, error)
+	// EnvToken means Token comes from CLAUDE_CODE_OAUTH_TOKEN, which changes
+	// the advice given for 401 and 403 responses.
+	EnvToken bool
 }
 
 type Snapshot struct {
@@ -86,7 +89,12 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	if err != nil {
 		if retryAfter >= 0 {
 			n := fl.Count + 1
-			f.writeFailure(failure{Until: time.Now().Add(max(backoff(maxAge, n), retryAfter)), Err: err.Error(), Count: n})
+			now := time.Now()
+			until := now.Add(max(backoff(maxAge, n), retryAfter))
+			if until.After(now) {
+				err = fmt.Errorf("%w; retry after %s", err, until.Local().Format("15:04"))
+			}
+			f.writeFailure(failure{Until: until, Err: err.Error(), Count: n})
 		}
 		return nil, err
 	}
@@ -159,12 +167,28 @@ func (f *Fetcher) fetch(ctx context.Context) (body []byte, retryAfter time.Durat
 		return nil, 0, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), fmt.Errorf("usage API returned %s", resp.Status)
+		return nil, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), f.statusError(resp)
 	}
 	if _, err := Parse(body); err != nil {
 		return nil, 0, fmt.Errorf("usage API returned invalid JSON: %w", err)
 	}
 	return body, 0, nil
+}
+
+func (f *Fetcher) statusError(resp *http.Response) error {
+	err := fmt.Errorf("usage API returned %s", resp.Status)
+	switch resp.StatusCode {
+	case http.StatusUnauthorized:
+		if f.EnvToken {
+			return fmt.Errorf("%w: the token in CLAUDE_CODE_OAUTH_TOKEN is expired or invalid", err)
+		}
+		return fmt.Errorf("%w: the access token is expired or invalid; start `claude` once to refresh it", err)
+	case http.StatusForbidden:
+		if f.EnvToken {
+			return fmt.Errorf("%w: the token in CLAUDE_CODE_OAUTH_TOKEN may not have access to usage data; unset it to use the Claude Code login", err)
+		}
+	}
+	return err
 }
 
 func parseRetryAfter(v string, now time.Time) time.Duration {
