@@ -90,12 +90,13 @@ func statusLineLimits(r io.Reader) []usage.Limit {
 }
 
 // mergeLimits puts live limits in place of the cached limits of the same
-// kind. cached may be nil.
-func mergeLimits(live []usage.Limit, cached *usage.Usage) *usage.Usage {
+// kind, and leaves out cached limits that have reset since: Claude Code drops
+// a window from its JSON once it resets. cached may be nil.
+func mergeLimits(live []usage.Limit, cached *usage.Usage, now time.Time) *usage.Usage {
 	limits := slices.Clone(live)
 	if cached != nil {
 		for _, l := range cached.AllLimits() {
-			if !slices.ContainsFunc(live, func(x usage.Limit) bool { return x.Kind == l.Kind }) {
+			if !l.Expired(now) && !slices.ContainsFunc(live, func(x usage.Limit) bool { return x.Kind == l.Kind }) {
 				limits = append(limits, l)
 			}
 		}

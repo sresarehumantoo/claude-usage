@@ -220,7 +220,7 @@ func printLine(stdout io.Writer, f *usage.Fetcher, statusline bool, maxAge time.
 	}
 	u := cached
 	if statusline {
-		u = mergeLimits(live, cached)
+		u = mergeLimits(live, cached, time.Now())
 	}
 	if u == nil {
 		return

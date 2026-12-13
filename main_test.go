@@ -552,6 +552,26 @@ func TestRunStatusLine(t *testing.T) {
 	}
 }
 
+func TestRunStatusLineAfterReset(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	past, future := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339), time.Now().Add(48*time.Hour).UTC().Format(time.RFC3339)
+	writeCache(t, `{"limits":[
+		{"kind":"session","percent":95,"resets_at":"`+past+`"},
+		{"kind":"weekly_all","percent":2,"resets_at":"`+future+`"},
+		{"kind":"weekly_scoped","percent":62,"resets_at":"`+past+`","scope":{"model":{"display_name":"Fable"}}}
+	]}`, 0)
+	stubRefresh(t)
+	var out, errOut bytes.Buffer
+	if run([]string{"--line", "--scoped", "always"}, &out, &errOut); out.String() != "5h ? · wk 2% · fable ?\n" {
+		t.Errorf("--line: stdout %q, want the reset limits as unknown", out.String())
+	}
+	setStdin(t, `{"rate_limits":{"seven_day":{"used_percentage":41.2}}}`)
+	out.Reset()
+	if run([]string{"--statusline", "--scoped", "always"}, &out, &errOut); out.String() != "wk 41%\n" {
+		t.Errorf("--statusline: stdout %q, want only the live weekly limit", out.String())
+	}
+}
+
 func TestRunStatusLineSkipsCacheWhenStdinHasEverything(t *testing.T) {
 	path := writeCache(t, lineCache, time.Hour)
 	setStdin(t, statusLineJSON(true))
