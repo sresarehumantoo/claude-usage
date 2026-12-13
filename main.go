@@ -36,6 +36,7 @@ Environment:
   CLAUDE_CODE_OAUTH_TOKEN  access token to use instead of Claude Code's login
   CLAUDE_CONFIG_DIR        Claude Code's config directory (default ~/.claude)
   NO_COLOR                 turn off color in the terminal
+  COLUMNS                  width to fit when output is not a terminal
 
 Exit status:
   0  usage shown, possibly from the cache after a failed fetch (the error

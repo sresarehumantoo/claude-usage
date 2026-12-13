@@ -39,7 +39,7 @@ func TestRunHelp(t *testing.T) {
 	if strings.Contains(help, "-1ns") {
 		t.Errorf("help shows the internal --max-age default:\n%s", help)
 	}
-	for _, s := range []string{"(default 0, or 5m with --tmux)", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "NO_COLOR", "Keychain", "Exit status"} {
+	for _, s := range []string{"(default 0, or 5m with --tmux)", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "NO_COLOR", "COLUMNS", "Keychain", "Exit status"} {
 		if !strings.Contains(help, s) {
 			t.Errorf("help lacks %q:\n%s", s, help)
 		}
