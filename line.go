@@ -33,14 +33,12 @@ var startRefresh = func(args []string) error {
 
 // refreshInBackground starts `claude-usage --refresh` to update the cache for
 // the next call, unless ClaimRefresh says one is not needed or not useful.
-func refreshInBackground(f *usage.Fetcher, maxAge time.Duration, configDir string) {
+// account holds the flags that choose what f fetches.
+func refreshInBackground(f *usage.Fetcher, maxAge time.Duration, account []string) {
 	if !f.ClaimRefresh(maxAge) {
 		return
 	}
-	args := []string{"--refresh", "--max-age", maxAge.String()}
-	if configDir != "" {
-		args = append(args, "--config-dir", configDir)
-	}
+	args := append([]string{"--refresh", "--max-age", maxAge.String()}, account...)
 	if startRefresh(args) != nil {
 		f.ReleaseRefresh()
 	}

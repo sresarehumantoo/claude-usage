@@ -1,0 +1,148 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+// sourceEnv gives run an empty cache and no login, so only a source command
+// can produce usage. It returns a directory for the command's files.
+func sourceEnv(t *testing.T) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("source commands run with sh")
+	}
+	dir := t.TempDir()
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(dir, "no-login"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
+	t.Setenv("HOME", dir)
+	t.Setenv("CU_TEST_DIR", dir)
+	t.Setenv("CU_TEST_BODY", `{"limits":[{"kind":"session","percent":27},{"kind":"weekly_all","percent":3}]}`)
+	return dir
+}
+
+// recordingSource prints CU_TEST_BODY and appends its arguments to args.
+const recordingSource = `printf '[%s]' "$@" >>"$CU_TEST_DIR/args"; echo >>"$CU_TEST_DIR/args"; printf %s "$CU_TEST_BODY"`
+
+func sourceArgs(t *testing.T, dir string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, "args"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestRunSourceCommand(t *testing.T) {
+	dir := sourceEnv(t)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--json", "--source-command", recordingSource}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	if got, want := out.String(), os.Getenv("CU_TEST_BODY")+"\n"; got != want {
+		t.Errorf("stdout %q, want %q", got, want)
+	}
+	if got := sourceArgs(t, dir); got != "[]\n" {
+		t.Errorf("command arguments %q, want none", got)
+	}
+}
+
+func TestRunSourceCommandFailure(t *testing.T) {
+	sourceEnv(t)
+	var out, errOut bytes.Buffer
+	code := run([]string{"--source-command", "echo first >&2; echo 'ssh: connect to host x: Connection refused' >&2; exit 255"}, &out, &errOut)
+	if want := "source command failed: exit status 255: ssh: connect to host x: Connection refused"; code != 1 || !strings.Contains(errOut.String(), want) {
+		t.Errorf("exit %d, stderr %q, want 1 and %q", code, errOut.String(), want)
+	}
+}
+
+func TestRunPaneNeedsTmuxAndSourceCommand(t *testing.T) {
+	for _, args := range [][]string{
+		{"--pane", "%1"},
+		{"--tmux", "--pane", "%1"},
+		{"--source-command", "true", "--pane", "%1"},
+	} {
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != 2 {
+			t.Errorf("%q: exit %d, want 2", args, code)
+		}
+	}
+}
+
+// fakeTmux puts a tmux on PATH that prints value for show-options.
+func fakeTmux(t *testing.T, dir, value string) {
+	t.Helper()
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "option"), []byte(value), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"$CU_TEST_DIR/tmux\"\ncat \"$CU_TEST_DIR/option\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "tmux"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestRunTmuxPane(t *testing.T) {
+	tests := []struct {
+		name, option, want, args string
+	}{
+		{"unset", "", "", ""},
+		{"set", "host/max\n", "27%", "[host/max]\n"},
+		{"rejected", "x;touch y\n", "", ""},
+		{"too long", strings.Repeat("a", 129) + "\n", "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := sourceEnv(t)
+			fakeTmux(t, dir, tt.option)
+			var out, errOut bytes.Buffer
+			if code := run([]string{"--tmux", "--source-command", recordingSource, "--pane", "%3"}, &out, &errOut); code != 0 {
+				t.Fatalf("exit %d: %s", code, errOut.String())
+			}
+			if !strings.Contains(out.String(), tt.want) || tt.want == "" && out.Len() != 0 {
+				t.Errorf("stdout %q, want %q", out.String(), tt.want)
+			}
+			if got := sourceArgs(t, dir); got != tt.args {
+				t.Errorf("command arguments %q, want %q", got, tt.args)
+			}
+			b, _ := os.ReadFile(filepath.Join(dir, "tmux"))
+			if got, want := string(b), "show-options -pqv -t %3 @claude-usage-source\n"; got != want {
+				t.Errorf("tmux called with %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestRunTmuxPaneCachePerSource(t *testing.T) {
+	dir := sourceEnv(t)
+	for _, key := range []string{"a", "b", "a"} {
+		fakeTmux(t, dir, key)
+		var out, errOut bytes.Buffer
+		if code := run([]string{"--tmux", "--source-command", recordingSource, "--pane", "%3"}, &out, &errOut); code != 0 || out.Len() == 0 {
+			t.Fatalf("%s: exit %d, stdout %q, stderr %q", key, code, out.String(), errOut.String())
+		}
+	}
+	if got, want := sourceArgs(t, dir), "[a]\n[b]\n"; got != want {
+		t.Errorf("command runs %q, want %q: one per source, then the cache", got, want)
+	}
+}
+
+func TestRunLineRefreshKeepsSourceCommand(t *testing.T) {
+	sourceEnv(t)
+	calls := stubRefresh(t)
+	var out, errOut bytes.Buffer
+	run([]string{"--line", "--source-command", "ssh h claude-usage --json"}, &out, &errOut)
+	if want := [][]string{{"--refresh", "--max-age", "5m0s", "--source-command", "ssh h claude-usage --json"}}; fmt.Sprint(*calls) != fmt.Sprint(want) {
+		t.Errorf("refreshes %q, want %q", *calls, want)
+	}
+}

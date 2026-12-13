@@ -34,6 +34,9 @@ type Fetcher struct {
 	// EnvToken means Token comes from CLAUDE_CODE_OAUTH_TOKEN, which changes
 	// the advice given for 401 and 403 responses.
 	EnvToken bool
+	// Source, when set, supplies the response instead of the API, and Token
+	// is not used.
+	Source func(context.Context) ([]byte, error)
 
 	root *os.Root
 }
@@ -174,7 +177,7 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 		if fl.waiting(now) {
 			return nil, fl.err()
 		}
-		t, err := f.Token(ctx)
+		t, err := f.token(ctx)
 		if errors.Is(err, ErrNoLogin) {
 			// The refused token's backoff is moot once its login is gone.
 			fl.TokenErr, fl.NoLogin, fl.Err = true, true, stripControl(err.Error())
@@ -193,7 +196,7 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 		token, loaded = t, true
 	}
 	if !loaded {
-		t, err := f.Token(ctx)
+		t, err := f.token(ctx)
 		if err != nil {
 			// This keeps the backoff of an outage going on meanwhile.
 			if maxAge > 0 {
@@ -343,8 +346,18 @@ func (f *Fetcher) lock(ctx context.Context) (func(), error) {
 	}
 }
 
+func (f *Fetcher) token(ctx context.Context) (string, error) {
+	if f.Source != nil {
+		return "", nil
+	}
+	return f.Token(ctx)
+}
+
 // fetch returns status 0 when no response arrived.
 func (f *Fetcher) fetch(ctx context.Context, token string) (body []byte, status int, retryAfter time.Duration, err error) {
+	if f.Source != nil {
+		return f.fetchSource(ctx)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
 	if err != nil {
 		return nil, 0, 0, err
@@ -372,6 +385,20 @@ func (f *Fetcher) fetch(ctx context.Context, token string) (body []byte, status 
 		return nil, resp.StatusCode, 0, fmt.Errorf("unexpected usage API response: %w", err)
 	}
 	return body, resp.StatusCode, 0, nil
+}
+
+func (f *Fetcher) fetchSource(ctx context.Context) ([]byte, int, time.Duration, error) {
+	body, err := f.Source(ctx)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if len(body) > maxBody {
+		return nil, 0, 0, fmt.Errorf("source command printed more than %d bytes", maxBody)
+	}
+	if _, err := Parse(body); err != nil {
+		return nil, 0, 0, fmt.Errorf("unexpected source command output: %w", err)
+	}
+	return body, 0, 0, nil
 }
 
 func (f *Fetcher) statusError(resp *http.Response) error {

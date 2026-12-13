@@ -117,9 +117,10 @@ start() {
     expect_status END
     sleep 0.2
     local o
-    for o in bin match max-age warn crit ok-color warn-color crit-color dim-color scoped suffix insert-before config-dir; do
+    for o in bin match max-age warn crit ok-color warn-color crit-color dim-color scoped suffix insert-before config-dir source-command; do
         t set-option -gqu "@claude-usage-$o"
     done
+    t set-option -pqu @claude-usage-source
     t set-option -g @claude-usage-match '^sleep$'
     t set-option -g status-right '#{claude_usage}END'
     : >"$tmp/argv"
@@ -214,7 +215,34 @@ expect_rejected 'claude-usage: @claude-usage-scoped must be off, warn or always'
 start 'unbalanced parenthesis'
 t set-option -g @claude-usage-config-dir "$tmp/a) #(touch $tmp/pwned-13)"
 load
-expect_rejected 'claude-usage: parentheses in the binary path, colors and config dir must be balanced'
+expect_rejected 'claude-usage: parentheses in the binary path, colors, config dir and source command must be balanced'
+
+start 'source command with an unbalanced parenthesis'
+t set-option -g @claude-usage-source-command "ssh \"\$1\" claude-usage --json) #(touch $tmp/pwned-14)"
+load
+expect_rejected 'claude-usage: parentheses in the binary path, colors, config dir and source command must be balanced'
+
+start 'source command, pane option unset'
+source_cmd="ssh -o BatchMode=yes \"\$1\" 'claude-usage --json' # it's, } #{pane_id} #(touch $tmp/pwned-15) \`touch $tmp/pwned-16\`"
+t set-option -g @claude-usage-source-command "$source_cmd"
+pane_id=$(t display-message -p '#{pane_id}')
+load
+expect_argv "[$plugin/bin/claude-usage]${defaults}[--source-command][$source_cmd][--pane][$pane_id]"
+expect_status 'SEG END'
+
+start 'source command, pane option set while the command does not match'
+t set-option -g @claude-usage-source-command "$source_cmd"
+t set-option -g @claude-usage-match '^claude$'
+load
+expect_status END
+expect_no_job
+t set-option -p @claude-usage-source "x;\$(touch $tmp/pwned-17) #(touch $tmp/pwned-18)"
+expect_argv "[$plugin/bin/claude-usage]${defaults}[--source-command][$source_cmd][--pane][$pane_id]"
+expect_status 'SEG END'
+t set-option -pu @claude-usage-source
+: >"$tmp/argv"
+expect_status END
+expect_no_job
 
 start 'failed rebuild'
 install_plugin "$tmp/build"
