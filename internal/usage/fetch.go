@@ -40,7 +40,8 @@ type Fetcher struct {
 type Snapshot struct {
 	Body      []byte
 	FetchedAt time.Time
-	// Stale is set when the fetch failed and Body came from an older cache.
+	// Stale is set when Get's fetch failed and Body came from an older cache,
+	// or when Cached found the cache older than its max age.
 	Stale bool
 	// CacheErr says why the cache directory was not used.
 	CacheErr error
