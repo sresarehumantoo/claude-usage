@@ -50,12 +50,28 @@ func TestRunTmuxMaxAgeDefault(t *testing.T) {
 	path := writeCache(t, `{"limits":[{"kind":"session","percent":5}]}`, 2*time.Minute)
 	writeFailure(t, path, "usage API returned 500 Internal Server Error")
 	var out, errOut bytes.Buffer
-	if code := run([]string{"--tmux"}, &out, &errOut); code != 0 || strings.HasSuffix(out.String(), "?") {
+	if code := run([]string{"--tmux"}, &out, &errOut); code != 0 || strings.HasSuffix(strings.TrimSuffix(out.String(), "#[fg=default]"), "?") {
 		t.Errorf("exit %d, stdout %q, want the 2m old cache as fresh", code, out.String())
 	}
 	out.Reset()
-	if code := run([]string{"--tmux", "--max-age", "1m"}, &out, &errOut); code != 0 || !strings.HasSuffix(out.String(), "?") {
+	if code := run([]string{"--tmux", "--max-age", "1m"}, &out, &errOut); code != 0 || !strings.HasSuffix(strings.TrimSuffix(out.String(), "#[fg=default]"), "?") {
 		t.Errorf("--max-age 1m: exit %d, stdout %q, want the cache as stale", code, out.String())
+	}
+}
+
+func TestRunScopedFlag(t *testing.T) {
+	for _, v := range []string{"off", "warn", "always"} {
+		var out, errOut bytes.Buffer
+		if code := run([]string{"--scoped", v, "--version"}, &out, &errOut); code != 0 {
+			t.Errorf("--scoped %s: exit %d: %s", v, code, errOut.String())
+		}
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--scoped", "sometimes", "--version"}, &out, &errOut); code != 2 {
+		t.Errorf("exit %d, want 2", code)
+	}
+	if !strings.Contains(errOut.String(), `invalid value "sometimes" for flag -scoped: want off, warn or always`) {
+		t.Errorf("stderr %q", errOut.String())
 	}
 }
 
@@ -168,5 +184,40 @@ func TestRunJSONWarnsWhenStale(t *testing.T) {
 		if !strings.Contains(errOut.String(), s) {
 			t.Errorf("stderr %q lacks %q", errOut.String(), s)
 		}
+	}
+}
+
+func TestNewFetcherCachePerConfigDir(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("HOME", "/home/alice")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	def := newFetcher("").CacheFile
+	if got := newFetcher("~/.claude").CacheFile; got != def {
+		t.Errorf("~/.claude and the default use different caches: %q, %q", got, def)
+	}
+	work := newFetcher("/home/alice/.claude-work").CacheFile
+	if work == def {
+		t.Error("work and default accounts share a cache")
+	}
+	if got := newFetcher("~/.claude-work").CacheFile; got != work {
+		t.Errorf("~ not expanded: %q, want %q", got, work)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", "/home/alice/.claude-work")
+	if got := newFetcher("").CacheFile; got != work {
+		t.Errorf("CLAUDE_CONFIG_DIR ignored: %q, want %q", got, work)
+	}
+	if got := newFetcher("/home/alice/.claude").CacheFile; got != def {
+		t.Errorf("--config-dir does not override CLAUDE_CONFIG_DIR: %q, want %q", got, def)
+	}
+}
+
+func TestNewFetcherConfigDirBeatsToken(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "tok")
+	if got, want := newFetcher("/some/dir").CacheFile, usage.CacheFile("/some/dir"); got != want {
+		t.Errorf("CacheFile = %q, want %q", got, want)
+	}
+	if got, want := newFetcher("").CacheFile, usage.CacheFile("token:tok"); got != want {
+		t.Errorf("CacheFile = %q, want %q", got, want)
 	}
 }

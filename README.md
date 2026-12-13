@@ -34,6 +34,8 @@ claude-usage --tmux    # the status-bar line
 | `--max-age` | `0`, or `5m` with `--tmux` | reuse a cached response younger than this |
 | `--warn` / `--crit` | `50` / `80` | percent at which a limit turns yellow / red |
 | `--ok-color`, `--warn-color`, `--crit-color`, `--dim-color` | `green`, `yellow`, `red`, `colour244` | tmux colors for `--tmux` |
+| `--scoped` | `off` | per-model weekly limits in `--tmux`: `off`, `warn` (only from `--warn`) or `always` |
+| `--config-dir` | `$CLAUDE_CONFIG_DIR` or `~/.claude` | Claude Code config directory of the account to show, see [Credentials](#credentials) |
 | `--version` | | print the version |
 
 Color in the terminal follows `NO_COLOR` and is off when output is not a terminal. To fit the terminal width (or `COLUMNS` when output is not a terminal), the bars shrink, then the reset dates go, then the bars; very narrow terminals still wrap. `claude-usage --help` also lists the environment variables and exit codes: 0 when usage was shown, even from the cache after a failed fetch; 1 when there is nothing to show; 2 for invalid flags.
@@ -42,13 +44,15 @@ Color in the terminal follows `NO_COLOR` and is off when output is not a termina
 
 In order, it uses:
 
-1. `CLAUDE_CODE_OAUTH_TOKEN`, if set.
-2. `$CLAUDE_CONFIG_DIR/.credentials.json`, by default `~/.claude/.credentials.json` (Linux, and macOS if present).
-3. On macOS, the `Claude Code-credentials` Keychain item. macOS may ask once to allow access.
+1. `CLAUDE_CODE_OAUTH_TOKEN`, if set and `--config-dir` is not.
+2. `.credentials.json` in the config directory: `--config-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude` (Linux, and macOS if present).
+3. On macOS, the Keychain item Claude Code stores its login in: `Claude Code-credentials`, or with a config directory set, `Claude Code-credentials-` followed by the first 8 hex digits of the SHA-256 of that directory as written (Claude Code also normalizes it to Unicode NFC, which claude-usage does not, so a path with decomposed accented characters names a different item). macOS may ask once to allow access.
+
+`--config-dir` stands in for `CLAUDE_CONFIG_DIR`, for when the environment is not the one Claude Code ran with (as in tmux). A leading `~` is expanded. On macOS the Keychain item depends on the exact spelling, so use the path `CLAUDE_CONFIG_DIR` held when you logged in, after shell expansion: a trailing slash names a different item, and so does `~/.claude` for a login made without `CLAUDE_CONFIG_DIR`.
 
 It never refreshes the token itself, because that would rotate the refresh token and log Claude Code out. If the token has expired, start `claude` once. API key logins have no plan limits, so there is nothing to show.
 
-Responses are cached per account in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS). When a fetch fails, the last cached response is shown, and a note on stderr gives its age and the error. With `--json` that note is the only sign of stale data: stdout is still the cached response and the exit code is 0.
+Responses are cached in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS), one cache per config directory, or per token with `CLAUDE_CODE_OAUTH_TOKEN`. The cache follows the directory, not the login in it: after logging in to another account in the same directory, the previous account's numbers can still be shown for up to `--max-age`, and as stale data while fetches fail. When a fetch fails, the last cached response is shown, and a note on stderr gives its age and the error. With `--json` that note is the only sign of stale data: stdout is still the cached response and the exit code is 0.
 
 ## tmux plugin
 
@@ -65,7 +69,7 @@ Without TPM, run the plugin script after setting `status-right`:
 run-shell /path/to/claude-usage/claude-usage.tmux
 ```
 
-The segment shows only the session and weekly limits, like `5h 27% 4h10m · wk 4%`, and only while the active pane's command matches `@claude-usage-match`. It refreshes every `status-interval`, but the API is called at most once per `@claude-usage-max-age`, however many tmux clients are attached. A trailing `?` means the last fetch failed and cached data is shown; a failed fetch is retried after `@claude-usage-max-age`, doubling after each consecutive failure up to 30 minutes, or later if the API sends `Retry-After`. Without a subscription login the segment stays empty; run `claude-usage` in a terminal to see why.
+The segment shows the session and weekly limits, like `5h 27% 4h10m · wk 3%`, and per-model weekly limits only if `@claude-usage-scoped` asks for them, like `5h 27% 4h10m · wk 3% · fable 62%`. It shows only while the active pane's command matches `@claude-usage-match`. It refreshes every `status-interval`, but the API is called at most once per `@claude-usage-max-age`, however many tmux clients are attached. A trailing `?` means the last fetch failed and cached data is shown; a failed fetch is retried after `@claude-usage-max-age`, doubling after each consecutive failure up to 30 minutes, or later if the API sends `Retry-After`. Without a subscription login the segment stays empty; run `claude-usage` in a terminal to see why.
 
 The plugin uses `bin/claude-usage` in the plugin directory, building or rebuilding it when Go is installed and the sources are newer. Otherwise it uses `claude-usage` from `PATH`, or `@claude-usage-bin`.
 
@@ -76,11 +80,15 @@ The plugin uses `bin/claude-usage` in the plugin directory, building or rebuildi
 | `@claude-usage-warn` / `-crit` | `50` / `80` | thresholds in percent |
 | `@claude-usage-ok-color` / `-warn-color` / `-crit-color` | `green` / `yellow` / `red` | percent colors |
 | `@claude-usage-dim-color` | `colour244` | labels and reset time |
+| `@claude-usage-scoped` | `off` | per-model weekly limits: `off`, `warn` (each once it reaches `@claude-usage-warn`) or `always` |
 | `@claude-usage-suffix` | a space | text after the segment |
 | `@claude-usage-insert-before` | | instead of the placeholder, insert the segment before the first occurrence of this text in `status-right` |
+| `@claude-usage-config-dir` | | Claude Code config directory of the account to show, passed as `--config-dir` |
 | `@claude-usage-bin` | | use this binary instead |
 
-Option values must not contain `'`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in.
+tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment shows that one account in every pane, whichever account each pane's Claude Code uses.
+
+Option values must not contain `'`. An `@claude-usage-scoped` value other than `off`, `warn` or `always` shows a message when the plugin loads and leaves the segment out, and `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the `status-right-style` foreground.
 
 ## Troubleshooting
 

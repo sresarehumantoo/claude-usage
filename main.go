@@ -27,9 +27,9 @@ func main() {
 
 const helpText = `
 Credentials, in order:
-  1. CLAUDE_CODE_OAUTH_TOKEN, if set
-  2. $CLAUDE_CONFIG_DIR/.credentials.json, by default ~/.claude/.credentials.json
-  3. on macOS, the "Claude Code-credentials" Keychain item
+  1. CLAUDE_CODE_OAUTH_TOKEN, if set and --config-dir is not
+  2. .credentials.json in --config-dir, else $CLAUDE_CONFIG_DIR, else ~/.claude
+  3. on macOS, the Claude Code Keychain item for that directory
 The token is never refreshed here; if it has expired, start claude once.
 
 Environment:
@@ -58,6 +58,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	warnColor := fs.String("warn-color", "yellow", "tmux color from --warn")
 	critColor := fs.String("crit-color", "red", "tmux color from --crit")
 	dimColor := fs.String("dim-color", "colour244", "tmux color for labels and reset times")
+	scoped := render.ScopedOff
+	fs.Func("scoped", "`mode` for per-model weekly limits in --tmux: off, warn (from --warn) or always (default off)", func(s string) error {
+		switch m := render.Scoped(s); m {
+		case render.ScopedOff, render.ScopedWarn, render.ScopedAlways:
+			scoped = m
+			return nil
+		}
+		return fmt.Errorf("want off, warn or always")
+	})
+	configDir := fs.String("config-dir", "", "Claude Code config directory of the account to show (default $CLAUDE_CONFIG_DIR or ~/.claude)")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: claude-usage [flags]\n\nShow Claude subscription usage: the 5h session and weekly limits.\n\nFlags:\n")
@@ -80,7 +90,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		*maxAge = 5 * time.Minute
 	}
 
-	f := newFetcher()
+	f := newFetcher(*configDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	snap, err := f.Get(ctx, *maxAge)
@@ -125,7 +135,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	if *tmux {
 		colors := render.TmuxColors{Levels: [3]string{*okColor, *warnColor, *critColor}, Dim: *dimColor}
-		fmt.Fprint(stdout, render.Tmux(u, th, colors, snap.Stale, now))
+		fmt.Fprint(stdout, render.Tmux(u, th, colors, scoped, snap.Stale, now))
 		return 0
 	}
 	render.Terminal(stdout, u, th, colorEnabled(stdout), termWidth(stdout), now)
@@ -143,16 +153,16 @@ func staleNote(snap usage.Snapshot, err error, now time.Time) string {
 	return fmt.Sprintf("%s: %v", s, err)
 }
 
-func newFetcher() *usage.Fetcher {
+func newFetcher(configDir string) *usage.Fetcher {
 	f := &usage.Fetcher{URL: usage.DefaultURL, Client: http.DefaultClient}
-	if tok := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" {
+	if tok := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" && configDir == "" {
 		f.CacheFile = usage.CacheFile("token:" + tok)
 		f.Token = func() (string, error) { return tok, nil }
 		f.EnvToken = true
 		return f
 	}
-	dir := usage.ConfigDir()
-	f.CacheFile = usage.CacheFile(dir)
+	dir := usage.ConfigDir(configDir)
+	f.CacheFile = usage.CacheFile(usage.CredentialsDir(dir))
 	f.Token = func() (string, error) {
 		c, err := usage.LoadCredentials(dir, time.Now())
 		return c.AccessToken, err

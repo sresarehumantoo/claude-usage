@@ -180,7 +180,7 @@ func (f *Fetcher) fetch(ctx context.Context) (body []byte, retryAfter time.Durat
 		return nil, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), f.statusError(resp)
 	}
 	if _, err := Parse(body); err != nil {
-		return nil, 0, fmt.Errorf("usage API returned invalid JSON: %w", err)
+		return nil, 0, fmt.Errorf("unexpected usage API response: %w", err)
 	}
 	return body, 0, nil
 }
