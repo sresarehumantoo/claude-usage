@@ -31,10 +31,14 @@ replace_first() {
     printf '%s\n' "$pre$3$post"
 }
 
-# Text that lands inside a #() job is format-expanded by tmux, so hex colors
-# like #a6e3a1 need their # doubled.
-escape_job() {
-    replace_all "$1" '#' '##'
+# Quotes $1 as one word for the shell that runs the #() job. tmux
+# format-expands the job command first, so # is doubled, and #[ is split
+# because newer tmux versions leave ##[ as it is.
+job_arg() {
+    local v
+    v=$(replace_all "$1" "'" "'\\''")
+    v=$(replace_all "'$v'" '#[' "#''[")
+    replace_all "$v" '#' '##'
 }
 
 # Commas and closing braces end a #{?...} branch early unless escaped.
@@ -44,11 +48,28 @@ escape_cond() {
     replace_all "$v" '}' '#}'
 }
 
+# Keeps #() and #{} literal in text that tmux format-expands, but not #[]
+# styles.
+escape_text() {
+    local v
+    v=$(replace_all "$1" '#' '##')
+    escape_cond "$(replace_all "$v" '##[' '#[')"
+}
+
+# tmux ends a #() job at the first ) that closes its (, quoted or not.
+balanced() {
+    local p=${1//[!()]/}
+    while [[ "$p" == *'()'* ]]; do
+        p=$(replace_all "$p" '()' '')
+    done
+    [[ -z "$p" ]]
+}
+
 binary() {
     local bin src
     bin=$(option @claude-usage-bin "")
     if [[ -n "$bin" ]]; then
-        echo "$bin"
+        printf '%s\n' "$bin"
         return
     fi
     bin="$CURRENT_DIR/bin/claude-usage"
@@ -75,14 +96,14 @@ main() {
         return
     fi
 
-    match=$(escape_cond "$(option @claude-usage-match '^claude$')")
-    cmd="'$(escape_job "$bin")' --tmux"
+    match=$(escape_text "$(option @claude-usage-match '^claude$')")
+    cmd="$(job_arg "$bin") --tmux"
     cmd+=" --max-age $(option @claude-usage-max-age 5m)"
     cmd+=" --warn $(option @claude-usage-warn 50) --crit $(option @claude-usage-crit 80)"
-    cmd+=" --ok-color '$(escape_job "$(option @claude-usage-ok-color green)")'"
-    cmd+=" --warn-color '$(escape_job "$(option @claude-usage-warn-color yellow)")'"
-    cmd+=" --crit-color '$(escape_job "$(option @claude-usage-crit-color red)")'"
-    cmd+=" --dim-color '$(escape_job "$(option @claude-usage-dim-color colour244)")'"
+    cmd+=" --ok-color $(job_arg "$(option @claude-usage-ok-color green)")"
+    cmd+=" --warn-color $(job_arg "$(option @claude-usage-warn-color yellow)")"
+    cmd+=" --crit-color $(job_arg "$(option @claude-usage-crit-color red)")"
+    cmd+=" --dim-color $(job_arg "$(option @claude-usage-dim-color colour244)")"
     scoped=$(option @claude-usage-scoped off)
     case "$scoped" in
         off) ;;
@@ -94,10 +115,14 @@ main() {
     esac
     config_dir=$(option @claude-usage-config-dir "")
     if [[ -n "$config_dir" ]]; then
-        cmd+=" --config-dir '$(escape_job "$config_dir")'"
+        cmd+=" --config-dir $(job_arg "$config_dir")"
+    fi
+    if ! balanced "$cmd"; then
+        tmux display-message "claude-usage: parentheses in the binary path, colors and config dir must be balanced"
+        return
     fi
 
-    segment="#{?#{m/r:$match,#{pane_current_command}},#($(escape_cond "$cmd"))$(escape_cond "$(option @claude-usage-suffix ' ')"),}"
+    segment="#{?#{m/r:$match,#{pane_current_command}},#($(escape_cond "$cmd"))$(escape_text "$(option @claude-usage-suffix ' ')"),}"
 
     before=$(option @claude-usage-insert-before "")
     value=$(tmux show-option -gqv status-right)
