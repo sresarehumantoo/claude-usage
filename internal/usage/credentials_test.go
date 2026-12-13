@@ -63,10 +63,23 @@ func TestLoadCredentialsMissingFile(t *testing.T) {
 	}
 }
 
-func TestConfigDirHonorsEnv(t *testing.T) {
-	t.Setenv("CLAUDE_CONFIG_DIR", "/some/dir")
-	if got := ConfigDir(); got != "/some/dir" {
-		t.Errorf("ConfigDir() = %q", got)
+func TestConfigDir(t *testing.T) {
+	t.Setenv("HOME", "/home/alice")
+	tests := []struct{ override, env, want string }{
+		{"", "", ""},
+		{"", "/env/dir", "/env/dir"},
+		{"/flag/dir", "/env/dir", "/flag/dir"},
+		{"/flag/dir", "", "/flag/dir"},
+		{"~/.claude-work", "/env/dir", "/home/alice/.claude-work"},
+		{"~/.claude-work/", "", "/home/alice/.claude-work/"},
+		{"~", "", "/home/alice"},
+		{"~bob/.claude", "", "~bob/.claude"},
+	}
+	for _, tt := range tests {
+		t.Setenv("CLAUDE_CONFIG_DIR", tt.env)
+		if got := ConfigDir(tt.override); got != tt.want {
+			t.Errorf("ConfigDir(%q) with env %q = %q, want %q", tt.override, tt.env, got, tt.want)
+		}
 	}
 }
 

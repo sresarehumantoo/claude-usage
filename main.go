@@ -43,6 +43,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return fmt.Errorf("want off, warn or always")
 	})
+	configDir := fs.String("config-dir", "", "Claude Code config directory of the account to show (default $CLAUDE_CONFIG_DIR or ~/.claude)")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: claude-usage [flags]\n\nShow Claude subscription usage: the 5h session and weekly limits.\n\n")
@@ -65,7 +66,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	f := newFetcher()
+	f := newFetcher(*configDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	snap, err := f.Get(ctx, *maxAge)
@@ -107,14 +108,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func newFetcher() *usage.Fetcher {
+func newFetcher(configDir string) *usage.Fetcher {
 	f := &usage.Fetcher{URL: usage.DefaultURL, Client: http.DefaultClient}
 	if tok := os.Getenv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" {
 		f.CacheFile = usage.CacheFile("token:" + tok)
 		f.Token = func() (string, error) { return tok, nil }
 		return f
 	}
-	dir := usage.ConfigDir()
+	dir := usage.ConfigDir(configDir)
 	f.CacheFile = usage.CacheFile(usage.CredentialsDir(dir))
 	f.Token = func() (string, error) {
 		c, err := usage.LoadCredentials(dir, time.Now())

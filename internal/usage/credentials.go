@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -33,10 +34,18 @@ var (
 	}
 )
 
-// ConfigDir returns CLAUDE_CONFIG_DIR, or "" when it is not set and Claude
-// Code uses its default.
-func ConfigDir() string {
-	return os.Getenv("CLAUDE_CONFIG_DIR")
+// ConfigDir returns override, with a leading ~ expanded, or else
+// CLAUDE_CONFIG_DIR, or "" when neither is set and Claude Code uses its
+// default.
+func ConfigDir(override string) string {
+	if override == "" {
+		return os.Getenv("CLAUDE_CONFIG_DIR")
+	}
+	if override == "~" || strings.HasPrefix(override, "~/") {
+		home, _ := os.UserHomeDir()
+		return home + override[1:]
+	}
+	return override
 }
 
 // CredentialsDir is the directory holding .credentials.json for configDir.
