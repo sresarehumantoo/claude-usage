@@ -128,3 +128,23 @@ func TestClaimRefreshDoesNotFollowMarkerSymlink(t *testing.T) {
 		t.Errorf("marker left: %v", err)
 	}
 }
+
+func TestLoadCredentialsRefusesFIFO(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, ".credentials.json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := LoadCredentials(context.Background(), dir, time.Now())
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Errorf("err = %v, want not a regular file", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("LoadCredentials blocked on a FIFO")
+	}
+}

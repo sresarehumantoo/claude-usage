@@ -57,6 +57,17 @@ func TestLoadCredentialsFromFile(t *testing.T) {
 	}
 }
 
+func TestLoadCredentialsRefusesHugeFile(t *testing.T) {
+	dir := t.TempDir()
+	data := `{"claudeAiOauth":{"accessToken":"tok"}}` + strings.Repeat(" ", maxBody)
+	if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadCredentials(context.Background(), dir, time.Now()); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("err = %v, want the size limit", err)
+	}
+}
+
 func TestLoadCredentialsMissingFile(t *testing.T) {
 	if runtime.GOOS == "darwin" {
 		t.Skip("falls back to the Keychain on macOS")

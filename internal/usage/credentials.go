@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,7 +118,7 @@ func LoadCredentials(ctx context.Context, configDir string, now time.Time) (Cred
 	var data []byte
 	err := os.ErrNotExist
 	if dir != "" {
-		data, err = os.ReadFile(path)
+		data, err = readRegular(path)
 	}
 	if errors.Is(err, os.ErrNotExist) && goos == "darwin" {
 		service := KeychainService(configDir)
@@ -135,6 +136,24 @@ func LoadCredentials(ctx context.Context, configDir string, now time.Time) (Cred
 		return Credentials{}, fmt.Errorf("parsing %s: %w", path, err)
 	}
 	return c, err
+}
+
+// readRegular opens path nonblocking and reads it only if it is a regular
+// file, so that a FIFO there cannot hang a refresh holding the fetch lock.
+func readRegular(path string) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|nonblock, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	if fi, err := file.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	}
+	b, err := io.ReadAll(io.LimitReader(file, maxBody+1))
+	if err == nil && len(b) > maxBody {
+		err = fmt.Errorf("%s is larger than %d bytes", path, maxBody)
+	}
+	return b, err
 }
 
 func ParseCredentials(data []byte, now time.Time) (Credentials, error) {
