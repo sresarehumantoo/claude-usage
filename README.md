@@ -70,7 +70,7 @@ Responses are cached in the user cache directory (`~/.cache/claude-usage` on Lin
 
 ## tmux plugin
 
-Requires tmux 3.0 or newer. Put `#{claude_usage}` where you want it in `status-right` (or `status-left`) before TPM runs, and add the plugin:
+Requires tmux 3.0a or newer. Put `#{claude_usage}` where you want it in `status-right` (or `status-left`) before TPM runs, and add the plugin:
 
 ```tmux
 set -g status-right '#{claude_usage}%R'
@@ -102,7 +102,7 @@ The plugin uses `bin/claude-usage` in the plugin directory, building or rebuildi
 
 tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment shows that one account in every pane, whichever account each pane's Claude Code uses.
 
-Option values must not contain `'`. An `@claude-usage-scoped` value other than `off`, `warn` or `always` shows a message when the plugin loads and leaves the segment out, and `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the `status-right-style` foreground.
+Option values must not contain `'`. An `@claude-usage-scoped` value other than `off`, `warn` or `always` shows a message when the plugin loads and leaves the segment out, and `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the foreground of `status-right-style` (or `status-left-style`). To keep an inline color after the segment, repeat it after the placeholder, as in `#[fg=blue]#{claude_usage}#[fg=blue]%R`.
 
 ## Troubleshooting
 
