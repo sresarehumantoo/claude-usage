@@ -435,7 +435,7 @@ func (f *Fetcher) writeCache(body []byte) {
 }
 
 func openFile(root *os.Root, name string, flag int, perm os.FileMode) (*os.File, error) {
-	file, err := root.OpenFile(name, flag, perm)
+	file, err := root.OpenFile(name, flag|nonblock, perm)
 	if err != nil {
 		return nil, err
 	}

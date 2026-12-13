@@ -8,6 +8,10 @@ import (
 	"syscall"
 )
 
+// nonblock keeps opening a FIFO planted at a cache path from blocking, so
+// that openFile can refuse it.
+const nonblock = syscall.O_NONBLOCK
+
 func checkOwner(dir string, fi os.FileInfo) error {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !ok || int64(st.Uid) != int64(os.Getuid()) {

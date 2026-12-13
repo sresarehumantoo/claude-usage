@@ -35,6 +35,31 @@ func TestCheckOwner(t *testing.T) {
 	}
 }
 
+func TestGetRefusesFIFO(t *testing.T) {
+	for _, suffix := range []string{"", ".failed", ".lock"} {
+		f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+		if err := os.MkdirAll(filepath.Dir(f.CacheFile), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(f.CacheFile+suffix, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, err := f.Get(context.Background(), time.Hour)
+			done <- err
+		}()
+		select {
+		case err := <-done:
+			if err != nil || calls.Load() != 1 {
+				t.Errorf("FIFO at %q: err %v after %d calls, want a fetch", "usage.json"+suffix, err, calls.Load())
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("FIFO at %q: Get blocked", "usage.json"+suffix)
+		}
+	}
+}
+
 func TestGetRefusesSharedCacheDir(t *testing.T) {
 	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
 	dir := filepath.Dir(f.CacheFile)
