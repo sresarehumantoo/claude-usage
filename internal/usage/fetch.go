@@ -2,6 +2,7 @@ package usage
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -29,6 +30,8 @@ type Fetcher struct {
 	// EnvToken means Token comes from CLAUDE_CODE_OAUTH_TOKEN, which changes
 	// the advice given for 401 and 403 responses.
 	EnvToken bool
+
+	root *os.Root
 }
 
 type Snapshot struct {
@@ -62,13 +65,11 @@ func CacheFile(key string) string {
 // maxAge, doubling with each consecutive failure up to maxBackoff, so a status
 // line redrawing every few seconds cannot keep a rate limit tripped.
 func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
-	g := f
+	g := *f
 	var cacheErr error
 	if f.CacheFile != "" {
-		if cacheErr = f.prepareCache(); cacheErr != nil {
-			uncached := *f
-			uncached.CacheFile = ""
-			g = &uncached
+		if g.root, cacheErr = openCache(filepath.Dir(f.CacheFile)); cacheErr == nil {
+			defer g.root.Close()
 		}
 	}
 	snap, err := g.get(ctx, maxAge)
@@ -219,18 +220,35 @@ func backoff(base time.Duration, failures int) time.Duration {
 	return d
 }
 
-// prepareCache creates the cache directory and refuses it if another user
-// could plant or replace files in it.
-func (f *Fetcher) prepareCache() error {
-	dir := filepath.Dir(f.CacheFile)
+// openCache creates the cache directory and opens it as a root, so that later
+// operations stay in the directory that was checked even if its path is
+// swapped. It refuses a directory another user could plant or replace files
+// in.
+func openCache(dir string) (*os.Root, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+		return nil, err
 	}
-	fi, err := os.Lstat(dir)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkCacheDir(dir, root); err != nil {
+		root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+func checkCacheDir(dir string, root *os.Root) error {
+	fi, err := root.Stat(".")
 	if err != nil {
 		return err
 	}
-	if fi.Mode().Type() != os.ModeDir {
+	li, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if li.Mode().Type() != os.ModeDir || !os.SameFile(fi, li) {
 		return fmt.Errorf("%s is not a directory", dir)
 	}
 	return checkOwner(dir, fi)
@@ -243,10 +261,10 @@ var errLocked = errors.New("locked by another process")
 // while another process holds the lock; any other problem skips locking.
 func (f *Fetcher) lock(ctx context.Context) (func(), error) {
 	noop := func() {}
-	if f.CacheFile == "" {
+	if f.root == nil {
 		return noop, nil
 	}
-	lf, err := openNoFollow(f.CacheFile+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	lf, err := openFile(f.root, filepath.Base(f.CacheFile)+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return noop, nil
 	}
@@ -378,10 +396,10 @@ func (f *Fetcher) failureFile() string {
 
 func (f *Fetcher) readFailure() (failure, bool) {
 	var fl failure
-	if f.CacheFile == "" {
+	if f.root == nil {
 		return fl, false
 	}
-	b, _, err := readFile(f.failureFile())
+	b, _, err := readFile(f.root, filepath.Base(f.failureFile()))
 	if err != nil || json.Unmarshal(b, &fl) != nil {
 		return fl, false
 	}
@@ -389,35 +407,47 @@ func (f *Fetcher) readFailure() (failure, bool) {
 }
 
 func (f *Fetcher) writeFailure(fl failure) {
-	if f.CacheFile == "" {
+	if f.root == nil {
 		return
 	}
 	b, _ := json.Marshal(fl)
-	writeFile(f.failureFile(), b)
+	writeFile(f.root, filepath.Base(f.failureFile()), b)
 }
 
 func (f *Fetcher) clearFailure() {
-	if f.CacheFile != "" {
-		os.Remove(f.failureFile())
+	if f.root != nil {
+		_ = f.root.Remove(filepath.Base(f.failureFile()))
 	}
 }
 
 func (f *Fetcher) readCache() ([]byte, time.Time, error) {
-	if f.CacheFile == "" {
+	if f.root == nil {
 		return nil, time.Time{}, os.ErrNotExist
 	}
-	return readFile(f.CacheFile)
+	return readFile(f.root, filepath.Base(f.CacheFile))
 }
 
 // writeCache is best effort: a failed write only costs the next call a fetch.
 func (f *Fetcher) writeCache(body []byte) {
-	if f.CacheFile != "" {
-		writeFile(f.CacheFile, body)
+	if f.root != nil {
+		writeFile(f.root, filepath.Base(f.CacheFile), body)
 	}
 }
 
-func readFile(name string) ([]byte, time.Time, error) {
-	file, err := openNoFollow(name, os.O_RDONLY, 0)
+func openFile(root *os.Root, name string, flag int, perm os.FileMode) (*os.File, error) {
+	file, err := root.OpenFile(name, flag, perm)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := file.Stat(); err != nil || !fi.Mode().IsRegular() {
+		file.Close()
+		return nil, fmt.Errorf("%s is not a regular file", name)
+	}
+	return file, nil
+}
+
+func readFile(root *os.Root, name string) ([]byte, time.Time, error) {
+	file, err := openFile(root, name, os.O_RDONLY, 0)
 	if err != nil {
 		return nil, time.Time{}, err
 	}
@@ -434,15 +464,16 @@ func readFile(name string) ([]byte, time.Time, error) {
 }
 
 // writeFile replaces name with a new file instead of writing through it, so a
-// symlink planted at name is replaced rather than followed.
-func writeFile(name string, data []byte) {
-	tmp, err := os.CreateTemp(filepath.Dir(name), filepath.Base(name)+"-*.tmp")
+// symlink at name is replaced rather than followed.
+func writeFile(root *os.Root, name string, data []byte) {
+	tmp := name + "-" + rand.Text() + ".tmp"
+	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return
 	}
-	_, werr := tmp.Write(data)
-	cerr := tmp.Close()
-	if werr != nil || cerr != nil || os.Rename(tmp.Name(), name) != nil {
-		os.Remove(tmp.Name())
+	_, werr := file.Write(data)
+	cerr := file.Close()
+	if werr != nil || cerr != nil || root.Rename(tmp, name) != nil {
+		_ = root.Remove(tmp)
 	}
 }

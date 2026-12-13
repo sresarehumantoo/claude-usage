@@ -43,6 +43,19 @@ func newTestFetcher(t *testing.T, handler http.HandlerFunc) (*Fetcher, *atomic.I
 	}, &calls
 }
 
+// rooted opens f's cache directory as Get does, for tests that look inside.
+func rooted(t *testing.T, f *Fetcher) *Fetcher {
+	t.Helper()
+	root, err := openCache(filepath.Dir(f.CacheFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	g := *f
+	g.root = root
+	return &g
+}
+
 func TestGetSendsAuthHeaders(t *testing.T) {
 	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
 		if got := r.Header.Get("Authorization"); got != "Bearer tok" {
@@ -166,7 +179,7 @@ func TestGetLockTimeoutFallsBackToStaleCache(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	os.Chtimes(f.CacheFile, old, old)
 
-	unlock, err := f.lock(context.Background())
+	unlock, err := rooted(t, f).lock(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +201,7 @@ func TestGetHonorsRetryAfter(t *testing.T) {
 		http.Error(w, "slow down", http.StatusTooManyRequests)
 	})
 	f.Get(context.Background(), time.Minute)
-	fl, ok := f.readFailure()
+	fl, ok := rooted(t, f).readFailure()
 	if !ok || time.Until(fl.Until) < 9*time.Minute {
 		t.Fatalf("failure = %+v, %v; want a wait of about 10m", fl, ok)
 	}
@@ -204,12 +217,12 @@ func TestGetBackoffGrowsWithConsecutiveFailures(t *testing.T) {
 	})
 	for i, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute} {
 		f.Get(context.Background(), time.Minute)
-		fl, ok := f.readFailure()
+		fl, ok := rooted(t, f).readFailure()
 		if wait := time.Until(fl.Until); !ok || fl.Count != i+1 || wait > want || wait < want-5*time.Second {
 			t.Fatalf("failure %d = %+v, %v; want count %d and a wait of %v", i+1, fl, ok, i+1, want)
 		}
 		fl.Until = time.Now().Add(-time.Second)
-		f.writeFailure(fl)
+		rooted(t, f).writeFailure(fl)
 	}
 	if n := calls.Load(); n != 3 {
 		t.Errorf("server called %d times, want 3", n)
@@ -251,7 +264,7 @@ func TestGetTokenErrorIsThrottledBriefly(t *testing.T) {
 				t.Fatalf("max age %v, call %d: err = %v", c.maxAge, i, err)
 			}
 		}
-		fl, ok := f.readFailure()
+		fl, ok := rooted(t, f).readFailure()
 		if wait := time.Until(fl.Until); loads != 1 || !ok || fl.Count != 0 || wait > c.want || wait < c.want-5*time.Second {
 			t.Errorf("max age %v: %d token loads, failure %+v; want 1 load and a wait of %v", c.maxAge, loads, fl, c.want)
 		}
@@ -262,7 +275,7 @@ func TestGetTokenErrorIsThrottledBriefly(t *testing.T) {
 
 		f.Token = func() (string, error) { return "tok", nil }
 		fl.Until = time.Now().Add(-time.Second)
-		f.writeFailure(fl)
+		rooted(t, f).writeFailure(fl)
 		if snap, err := f.Get(context.Background(), c.maxAge); err != nil || string(snap.Body) != okBody || calls.Load() != 1 {
 			t.Errorf("max age %v: got %q, %v after the token loaded", c.maxAge, snap.Body, err)
 		}
@@ -274,22 +287,22 @@ func TestGetTokenErrorKeepsBackoff(t *testing.T) {
 		http.Error(w, "down", http.StatusServiceUnavailable)
 	})
 	f.Get(context.Background(), time.Minute)
-	fl, _ := f.readFailure()
+	fl, _ := rooted(t, f).readFailure()
 	fl.Count, fl.Until = 5, time.Now().Add(-time.Second)
-	f.writeFailure(fl)
+	rooted(t, f).writeFailure(fl)
 
 	f.Token = func() (string, error) { return "", errors.New("keychain locked") }
 	f.Get(context.Background(), time.Minute)
-	got, _ := f.readFailure()
+	got, _ := rooted(t, f).readFailure()
 	if wait := time.Until(got.Until); got.Count != 5 || got.Token != tokenID("tok") || !got.TokenErr || wait > tokenRetry || wait < tokenRetry-5*time.Second {
 		t.Errorf("failure after a token error = %+v, want count 5, the token's ID and a wait of %v", got, tokenRetry)
 	}
 
 	got.Until = time.Now().Add(-time.Second)
-	f.writeFailure(got)
+	rooted(t, f).writeFailure(got)
 	f.Token = func() (string, error) { return "tok", nil }
 	f.Get(context.Background(), time.Minute)
-	if got, _ = f.readFailure(); got.Count != 6 || got.TokenErr || time.Until(got.Until) < 29*time.Minute {
+	if got, _ = rooted(t, f).readFailure(); got.Count != 6 || got.TokenErr || time.Until(got.Until) < 29*time.Minute {
 		t.Errorf("next failure = %+v, want count 6 and the full backoff", got)
 	}
 }
@@ -400,7 +413,7 @@ func TestGetRetryAfterIsCapped(t *testing.T) {
 			http.Error(w, "slow down", http.StatusTooManyRequests)
 		})
 		f.Get(context.Background(), time.Minute)
-		fl, ok := f.readFailure()
+		fl, ok := rooted(t, f).readFailure()
 		if wait := time.Until(fl.Until); !ok || wait > maxRetryAfter || wait < maxRetryAfter-5*time.Second {
 			t.Errorf("Retry-After %q: failure = %+v, %v; want a wait of %v", v, fl, ok, maxRetryAfter)
 		}
@@ -520,7 +533,7 @@ func TestGetIgnoresOversizedCache(t *testing.T) {
 	if err := os.WriteFile(f.CacheFile, []byte(big), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := f.readCache(); err == nil {
+	if _, _, err := rooted(t, f).readCache(); err == nil {
 		t.Error("read an oversized cache")
 	}
 	snap, err := f.Get(context.Background(), time.Hour)
@@ -571,13 +584,13 @@ func TestGetStripsControlCharactersFromErrors(t *testing.T) {
 			t.Errorf("call %d: err = %q, want the reason phrase without control characters", i, err)
 		}
 	}
-	if fl, ok := f.readFailure(); !ok || hasControl(fl.Err) {
+	if fl, ok := rooted(t, f).readFailure(); !ok || hasControl(fl.Err) {
 		t.Errorf("failure marker = %q, %v", fl.Err, ok)
 	}
 
-	fl, _ := f.readFailure()
+	fl, _ := rooted(t, f).readFailure()
 	fl.Err = "planted \x1b[31mred"
-	f.writeFailure(fl)
+	rooted(t, f).writeFailure(fl)
 	if _, err := f.Get(context.Background(), time.Minute); err == nil || hasControl(err.Error()) {
 		t.Errorf("replayed marker: err = %q", err)
 	}
@@ -592,19 +605,19 @@ func TestGetWithoutMaxAgeKeepsBackoffCount(t *testing.T) {
 			http.Error(w, "down", http.StatusServiceUnavailable)
 		})
 		f.Get(context.Background(), time.Minute)
-		before, _ := f.readFailure()
+		before, _ := rooted(t, f).readFailure()
 		for i := 0; i < 5; i++ {
 			f.Get(context.Background(), 0)
 		}
-		after, ok := f.readFailure()
+		after, ok := rooted(t, f).readFailure()
 		if !ok || after.Count != 1 || after.Until.Before(before.Until) {
 			t.Errorf("Retry-After %q: failure %+v after terminal runs, was %+v; want count 1 and no shorter wait", retryAfter, after, before)
 		}
 
 		after.Until, after.RetryAfter = time.Now().Add(-time.Second), time.Time{}
-		f.writeFailure(after)
+		rooted(t, f).writeFailure(after)
 		f.Get(context.Background(), time.Minute)
-		fl, _ := f.readFailure()
+		fl, _ := rooted(t, f).readFailure()
 		want := 2 * time.Minute
 		if retryAfter != "" {
 			want = 20 * time.Minute
@@ -621,7 +634,7 @@ func TestGetAlwaysHonorsRetryAfter(t *testing.T) {
 		http.Error(w, "slow down", http.StatusTooManyRequests)
 	})
 	f.Get(context.Background(), 0)
-	fl, ok := f.readFailure()
+	fl, ok := rooted(t, f).readFailure()
 	if wait := time.Until(fl.RetryAfter); !ok || fl.Count != 0 || wait < 9*time.Minute {
 		t.Fatalf("failure = %+v, %v; want count 0 and a wait of about 10m", fl, ok)
 	}
@@ -659,14 +672,14 @@ func TestGetNewTokenIgnoresFailure(t *testing.T) {
 	if _, err := f.Get(context.Background(), time.Minute); err == nil || calls.Load() != 1 {
 		t.Fatalf("err %v after %d calls; want the token checked only after tokenRetry", err, calls.Load())
 	}
-	fl, _ := f.readFailure()
+	fl, _ := rooted(t, f).readFailure()
 	fl.Checked = time.Now().Add(-tokenRetry)
-	f.writeFailure(fl)
+	rooted(t, f).writeFailure(fl)
 	snap, err := f.Get(context.Background(), time.Minute)
 	if err != nil || string(snap.Body) != okBody || calls.Load() != 2 {
 		t.Errorf("got %q, %v after %d calls; want a fetch with the new token", snap.Body, err, calls.Load())
 	}
-	if _, ok := f.readFailure(); ok {
+	if _, ok := rooted(t, f).readFailure(); ok {
 		t.Error("failure marker left after success")
 	}
 }
@@ -801,9 +814,9 @@ func TestGetThrottlesTokenLoadsDuringBackoff(t *testing.T) {
 
 			// After tokenRetry, a refused token is loaded once more to see
 			// whether it changed; other failures are not affected by it.
-			fl, _ := f.readFailure()
+			fl, _ := rooted(t, f).readFailure()
 			fl.Checked = time.Now().Add(-tokenRetry)
-			f.writeFailure(fl)
+			rooted(t, f).writeFailure(fl)
 			for i := 0; i < 600; i++ {
 				f.Get(context.Background(), 5*time.Minute)
 			}
@@ -815,5 +828,53 @@ func TestGetThrottlesTokenLoadsDuringBackoff(t *testing.T) {
 				t.Errorf("after tokenRetry: %d requests and %d token loads, want 1 and %d", calls.Load(), loads.Load(), want)
 			}
 		})
+	}
+}
+
+func TestCacheStaysInCheckedDir(t *testing.T) {
+	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {})
+	g := rooted(t, f)
+	dir := filepath.Dir(f.CacheFile)
+	moved := dir + ".moved"
+	if err := os.Rename(dir, moved); err != nil {
+		t.Skip("cannot move an open directory:", err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := g.lock(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	g.writeFailure(failure{Err: "boom", Token: tokenID("tok")})
+	g.writeCache([]byte(okBody))
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("wrote %d files into the directory swapped in", len(entries))
+	}
+	for _, name := range []string{"usage.json", "usage.json.failed", "usage.json.lock"} {
+		if _, err := os.Stat(filepath.Join(moved, name)); err != nil {
+			t.Errorf("%s not in the checked directory: %v", name, err)
+		}
+	}
+}
+
+func TestCheckCacheDirRefusesSwappedPath(t *testing.T) {
+	checked, swapped := t.TempDir(), t.TempDir()
+	for _, dir := range []string{checked, swapped} {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(checked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := checkCacheDir(checked, root); err != nil {
+		t.Fatalf("refused the opened directory: %v", err)
+	}
+	if err := checkCacheDir(swapped, root); err == nil {
+		t.Error("accepted a path that no longer names the opened directory")
 	}
 }
