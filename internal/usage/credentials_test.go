@@ -64,15 +64,23 @@ func TestLoadCredentialsMissingFile(t *testing.T) {
 }
 
 func TestConfigDir(t *testing.T) {
-	t.Setenv("HOME", "/home/alice")
+	home := filepath.FromSlash("/home/alice")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	work := filepath.Join(home, ".claude-work")
+	trailing, backslash := "/home/alice/.claude-work/", `~\.claude-work`
+	if runtime.GOOS == "windows" {
+		trailing, backslash = work, work
+	}
 	tests := []struct{ override, env, want string }{
 		{"", "", ""},
 		{"", "/env/dir", "/env/dir"},
 		{"/flag/dir", "/env/dir", "/flag/dir"},
 		{"/flag/dir", "", "/flag/dir"},
-		{"~/.claude-work", "/env/dir", "/home/alice/.claude-work"},
-		{"~/.claude-work/", "", "/home/alice/.claude-work/"},
-		{"~", "", "/home/alice"},
+		{"~/.claude-work", "/env/dir", work},
+		{"~/.claude-work/", "", trailing},
+		{`~\.claude-work`, "", backslash},
+		{"~", "", home},
 		{"~bob/.claude", "", "~bob/.claude"},
 	}
 	for _, tt := range tests {

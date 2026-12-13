@@ -41,8 +41,12 @@ func ConfigDir(override string) string {
 	if override == "" {
 		return os.Getenv("CLAUDE_CONFIG_DIR")
 	}
-	if override == "~" || strings.HasPrefix(override, "~/") {
+	if override == "~" || strings.HasPrefix(override, "~") && os.IsPathSeparator(override[1]) {
 		home, _ := os.UserHomeDir()
+		if runtime.GOOS == "windows" {
+			return filepath.Join(home, override[1:])
+		}
+		// Joining would clean the path, which changes the Keychain item it names.
 		return home + override[1:]
 	}
 	return override
