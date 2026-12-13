@@ -136,7 +136,7 @@ In `~/.claude/settings.json`:
 }
 ```
 
-For Pro, Max and Ultra subscribers, Claude Code passes the session and weekly limits to the command once the session has had a response. `--statusline` shows those, which are always current, and only uses the cache for what they lack: per-model limits with `--scoped`, or both limits before the first response. The line fits `COLUMNS`, less the four columns Claude Code keeps, by dropping the reset time and then limits from the end. Claude Code runs the command on events such as a new message, so to keep the reset time counting down while the session is idle, add `"refreshInterval": 60`.
+For Pro, Max and Ultra subscribers, Claude Code passes the session and weekly limits to the command once the session has had a response. `--statusline` shows those, which come from the session's latest API response, and only uses the cache for what they lack: per-model limits with `--scoped`, or both limits before the first response. The line fits `COLUMNS`, less the four columns Claude Code keeps, by dropping the reset time and then limits from the end. The command cannot see the `statusLine` `padding` setting, so with padding the line may be cut off. Claude Code runs the command on events such as a new message, so to keep the reset time counting down while the session is idle, add `"refreshInterval": 60`.
 
 ## Troubleshooting
 
