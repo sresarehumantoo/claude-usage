@@ -73,7 +73,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	tmux := fs.Bool("tmux", false, "print a compact line with tmux styles for status-right")
 	line := fs.Bool("line", false, "print a compact line for prompts and status bars, without waiting for the API")
 	statusline := fs.Bool("statusline", false, "like --line, for Claude Code's statusLine: reads its JSON on stdin")
-	maxAge := fs.Duration("max-age", 0, "reuse a cached response younger than this (default 0, or 5m with --tmux, --line or --statusline; --tmux uses at least 1m)")
+	maxAge := fs.Duration("max-age", 0, "reuse a cached response younger than this (default 0, or 5m with --tmux, --line or --statusline, which use at least 1m)")
 	warnAt := fs.Float64("warn", 50, "percent at which a limit shows as warning")
 	critAt := fs.Float64("crit", 80, "percent at which a limit shows as critical")
 	okColor := fs.String("ok-color", "green", "tmux color below --warn")
@@ -116,9 +116,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if (*tmux || *line || *statusline) && !maxAgeSet {
 		*maxAge = 5 * time.Minute
 	}
-	// Every tmux client runs this on every redraw, so without a floor they
-	// would call the API several times a minute between them.
-	if *tmux {
+	// Every tmux client, prompt or status line runs this on every redraw, so
+	// without a floor they would call the API several times a minute.
+	if *tmux || *line || *statusline {
 		*maxAge = max(*maxAge, time.Minute)
 	}
 	th := render.Thresholds{Warn: *warnAt, Crit: *critAt}

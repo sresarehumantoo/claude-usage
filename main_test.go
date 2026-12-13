@@ -75,7 +75,7 @@ func TestRunHelp(t *testing.T) {
 	if strings.Contains(help, "-1ns") {
 		t.Errorf("help shows the internal --max-age default:\n%s", help)
 	}
-	for _, s := range []string{"(default 0, or 5m with --tmux, --line or --statusline; --tmux uses at least 1m)", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "NO_COLOR", "COLUMNS", "Keychain", "Exit status"} {
+	for _, s := range []string{"(default 0, or 5m with --tmux, --line or --statusline, which use at least 1m)", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "NO_COLOR", "COLUMNS", "Keychain", "Exit status"} {
 		if !strings.Contains(help, s) {
 			t.Errorf("help lacks %q:\n%s", s, help)
 		}
@@ -374,6 +374,19 @@ func TestRunLineMaxAgeDefault(t *testing.T) {
 		}
 		if want := [][]string{{"--refresh", "--max-age", "1m0s"}}; fmt.Sprint(*calls) != fmt.Sprint(want) {
 			t.Errorf("%s: refreshes %q, want %q", mode, *calls, want)
+		}
+	}
+}
+
+func TestRunLineMaxAgeFloor(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	for _, mode := range []string{"--line", "--statusline"} {
+		writeCache(t, lineCache, 30*time.Second)
+		setStdin(t, "")
+		calls := stubRefresh(t)
+		var out, errOut bytes.Buffer
+		if code := run([]string{mode, "--max-age", "0"}, &out, &errOut); code != 0 || out.String() != "5h 5% · wk 2%\n" || len(*calls) != 0 {
+			t.Errorf("%s --max-age 0: exit %d, stdout %q, %d refreshes, want the 30s old cache as fresh", mode, code, out.String(), len(*calls))
 		}
 	}
 }

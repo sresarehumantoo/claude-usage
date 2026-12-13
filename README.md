@@ -45,7 +45,7 @@ claude-usage --statusline  # the same for Claude Code's statusLine
 
 | Flag | Default | |
 | --- | --- | --- |
-| `--max-age` | `0`, or `5m` with `--tmux`, `--line` or `--statusline` | reuse a cached response younger than this; at least `1m` with `--tmux` |
+| `--max-age` | `0`, or `5m` with `--tmux`, `--line` or `--statusline` | reuse a cached response younger than this; at least `1m` with `--tmux`, `--line` and `--statusline` |
 | `--warn` / `--crit` | `50` / `80` | percent at which a limit turns yellow / red |
 | `--ok-color`, `--warn-color`, `--crit-color`, `--dim-color` | `green`, `yellow`, `red`, `colour244` | tmux colors for `--tmux` |
 | `--scoped` | `off` | per-model weekly limits in `--tmux`, `--line` and `--statusline`: `off`, `warn` (only from `--warn`) or `always` |
