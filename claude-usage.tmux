@@ -89,17 +89,28 @@ binary() {
 }
 
 main() {
-    local bin match cmd scoped segment opt value new before config_dir
+    local bin match cmd scoped segment opt value new before config_dir max_age warn crit
+    local duration='^(0|([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))+)$' number='^[0-9]+(\.[0-9]+)?$'
     bin=$(binary)
     if [[ -z "$bin" ]]; then
         tmux display-message "claude-usage: binary not found; run 'make install' in the plugin dir or set @claude-usage-bin"
         return
     fi
 
+    max_age=$(option @claude-usage-max-age 5m)
+    if ! [[ "$max_age" =~ $duration ]]; then
+        tmux display-message "claude-usage: @claude-usage-max-age must be a duration like 5m or 1h30m"
+        return
+    fi
+    warn=$(option @claude-usage-warn 50)
+    crit=$(option @claude-usage-crit 80)
+    if ! [[ "$warn" =~ $number && "$crit" =~ $number ]]; then
+        tmux display-message "claude-usage: @claude-usage-warn and @claude-usage-crit must be numbers"
+        return
+    fi
+
     match=$(escape_text "$(option @claude-usage-match '^claude$')")
-    cmd="$(job_arg "$bin") --tmux"
-    cmd+=" --max-age $(option @claude-usage-max-age 5m)"
-    cmd+=" --warn $(option @claude-usage-warn 50) --crit $(option @claude-usage-crit 80)"
+    cmd="$(job_arg "$bin") --tmux --max-age $max_age --warn $warn --crit $crit"
     cmd+=" --ok-color $(job_arg "$(option @claude-usage-ok-color green)")"
     cmd+=" --warn-color $(job_arg "$(option @claude-usage-warn-color yellow)")"
     cmd+=" --crit-color $(job_arg "$(option @claude-usage-crit-color red)")"
