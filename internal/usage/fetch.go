@@ -58,17 +58,29 @@ func CacheFile(account string) string {
 // longer if the server sent Retry-After, so a status line redrawing every few
 // seconds cannot keep a rate limit tripped.
 func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
+	g := f
+	var cacheErr error
 	if f.CacheFile != "" {
-		if err := f.prepareCache(); err != nil {
+		if cacheErr = f.prepareCache(); cacheErr != nil {
 			uncached := *f
 			uncached.CacheFile = ""
-			snap, ferr := uncached.get(ctx, maxAge)
-			snap.CacheErr = err
-			return snap, ferr
+			g = &uncached
 		}
 	}
-	return f.get(ctx, maxAge)
+	snap, err := g.get(ctx, maxAge)
+	snap.CacheErr = cacheErr
+	if err != nil {
+		err = cleanError{err}
+	}
+	return snap, err
 }
+
+// cleanError strips control characters from an error's text, which can carry
+// a server's or proxy's reason phrase.
+type cleanError struct{ err error }
+
+func (e cleanError) Error() string { return stripControl(e.err.Error()) }
+func (e cleanError) Unwrap() error { return e.err }
 
 func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
 	cached, cachedAt, cacheErr := f.readCache()
@@ -110,7 +122,7 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 			if until.After(now) {
 				err = fmt.Errorf("%w; retry after %s", err, ShortTime(until, now))
 			}
-			f.writeFailure(failure{Until: until, Err: err.Error(), Count: n})
+			f.writeFailure(failure{Until: until, Err: stripControl(err.Error()), Count: n})
 		}
 		return nil, err
 	}

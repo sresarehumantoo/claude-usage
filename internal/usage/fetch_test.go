@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
 )
 
 const okBody = `{"limits":[{"kind":"session","percent":5}]}`
@@ -487,5 +488,37 @@ func TestGetDoesNotFollowRedirects(t *testing.T) {
 				t.Errorf("server called %d times, want 1", n)
 			}
 		})
+	}
+}
+
+func TestGetStripsControlCharactersFromErrors(t *testing.T) {
+	const evil = "Oops\x1b]0;pwned\x07\u009b2J\x9b"
+	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, buf, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		buf.WriteString("HTTP/1.1 500 " + evil + "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		buf.Flush()
+	})
+	hasControl := func(s string) bool { return strings.ContainsFunc(s, unicode.IsControl) || strings.Contains(s, "\x9b") }
+	// The second call replays the error from the failure marker.
+	for i := 0; i < 2; i++ {
+		_, err := f.Get(context.Background(), time.Minute)
+		if err == nil || !strings.Contains(err.Error(), "Oops]0;pwned2J") || hasControl(err.Error()) {
+			t.Errorf("call %d: err = %q, want the reason phrase without control characters", i, err)
+		}
+	}
+	if fl, ok := f.readFailure(); !ok || hasControl(fl.Err) {
+		t.Errorf("failure marker = %q, %v", fl.Err, ok)
+	}
+
+	fl, _ := f.readFailure()
+	fl.Err = "planted \x1b[31mred"
+	f.writeFailure(fl)
+	if _, err := f.Get(context.Background(), time.Minute); err == nil || hasControl(err.Error()) {
+		t.Errorf("replayed marker: err = %q", err)
 	}
 }
