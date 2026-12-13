@@ -54,6 +54,15 @@ func TestRunBadFlag(t *testing.T) {
 	}
 }
 
+func TestRunNegativeMaxAge(t *testing.T) {
+	for _, args := range [][]string{{"--max-age", "-1m"}, {"--tmux", "--max-age=-1s"}} {
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "must not be negative") {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q; want 2 and an error", args, code, out.String(), errOut.String())
+		}
+	}
+}
+
 func TestRunHelp(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"--help"}, &out, &errOut); code != 0 {

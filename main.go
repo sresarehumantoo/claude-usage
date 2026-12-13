@@ -91,6 +91,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	if *maxAge < 0 {
+		fmt.Fprintf(stderr, "invalid value %q for flag -max-age: must not be negative\n", fs.Lookup("max-age").Value)
+		fs.Usage()
+		return 2
+	}
 	if *showVersion {
 		fmt.Fprintln(stdout, "claude-usage", buildVersion())
 		return 0
