@@ -43,7 +43,7 @@ claude-usage --tmux    # the status-bar line
 
 | Flag | Default | |
 | --- | --- | --- |
-| `--max-age` | `0`, or `5m` with `--tmux` | reuse a cached response younger than this |
+| `--max-age` | `0`, or `5m` with `--tmux` | reuse a cached response younger than this; at least `1m` with `--tmux` |
 | `--warn` / `--crit` | `50` / `80` | percent at which a limit turns yellow / red |
 | `--ok-color`, `--warn-color`, `--crit-color`, `--dim-color` | `green`, `yellow`, `red`, `colour244` | tmux colors for `--tmux` |
 | `--scoped` | `off` | per-model weekly limits in `--tmux`: `off`, `warn` (only from `--warn`) or `always` |
@@ -90,7 +90,7 @@ The plugin uses `@claude-usage-bin` if it is set. Otherwise it uses `bin/claude-
 | Option | Default | |
 | --- | --- | --- |
 | `@claude-usage-match` | `^claude$` | regex on `pane_current_command` that enables the segment (use `^(claude\|node)$` for npm installs) |
-| `@claude-usage-max-age` | `5m` | cache lifetime |
+| `@claude-usage-max-age` | `5m` | cache lifetime, at least `1m` |
 | `@claude-usage-warn` / `-crit` | `50` / `80` | thresholds in percent |
 | `@claude-usage-ok-color` / `-warn-color` / `-crit-color` | `green` / `yellow` / `red` | percent colors |
 | `@claude-usage-dim-color` | `colour244` | labels and reset time |

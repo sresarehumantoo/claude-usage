@@ -100,6 +100,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *tmux && !maxAgeSet {
 		*maxAge = 5 * time.Minute
 	}
+	// Every tmux client runs this on every redraw, so without a floor they
+	// would call the API several times a minute between them.
+	if *tmux {
+		*maxAge = max(*maxAge, time.Minute)
+	}
 
 	f := newFetcher(*configDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

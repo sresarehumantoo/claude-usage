@@ -81,6 +81,17 @@ func TestRunTmuxMaxAgeDefault(t *testing.T) {
 	}
 }
 
+func TestRunTmuxMaxAgeFloor(t *testing.T) {
+	for _, maxAge := range []string{"0", "30s"} {
+		path := writeCache(t, `{"limits":[{"kind":"session","percent":5}]}`, 40*time.Second)
+		writeFailure(t, path, "usage API returned 500 Internal Server Error")
+		var out, errOut bytes.Buffer
+		if code := run([]string{"--tmux", "--max-age", maxAge}, &out, &errOut); code != 0 || strings.HasSuffix(strings.TrimSuffix(out.String(), "#[fg=default]"), "?") {
+			t.Errorf("--max-age %s: exit %d, stdout %q, want the 40s old cache as fresh", maxAge, code, out.String())
+		}
+	}
+}
+
 func TestRunScopedFlag(t *testing.T) {
 	for _, v := range []string{"off", "warn", "always"} {
 		var out, errOut bytes.Buffer
