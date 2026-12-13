@@ -716,3 +716,35 @@ func TestGetWithoutLoginIgnoresCache(t *testing.T) {
 		}
 	}
 }
+
+func TestGetDropsVeryStaleCache(t *testing.T) {
+	for _, c := range []struct {
+		age       time.Duration
+		wantStale bool
+	}{
+		{23 * time.Hour, true},
+		{25 * time.Hour, false},
+		{-25 * time.Hour, false},
+	} {
+		fail := false
+		f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+			if fail {
+				http.Error(w, "down", http.StatusServiceUnavailable)
+				return
+			}
+			w.Write([]byte(okBody))
+		})
+		if _, err := f.Get(context.Background(), 0); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(-c.age)
+		if err := os.Chtimes(f.CacheFile, at, at); err != nil {
+			t.Fatal(err)
+		}
+		fail = true
+		snap, err := f.Get(context.Background(), time.Minute)
+		if err == nil || snap.Stale != c.wantStale || (snap.Body != nil) != c.wantStale {
+			t.Errorf("cache %v old: got %q stale=%v, %v; want stale=%v", c.age, snap.Body, snap.Stale, err, c.wantStale)
+		}
+	}
+}

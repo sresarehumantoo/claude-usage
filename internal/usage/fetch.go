@@ -53,7 +53,8 @@ func CacheFile(account string) string {
 
 // Get returns the usage body, from the cache when it is younger than maxAge.
 // When a fetch fails but a cache exists, it returns the stale snapshot along
-// with the fetch error, unless the error is ErrNoLogin. A failed request is not retried before the time the
+// with the fetch error, unless the error is ErrNoLogin or the cache is older
+// than maxStale. A failed request is not retried before the time the
 // server sent in Retry-After. With maxAge set, it is also not retried for
 // maxAge, doubling with each consecutive failure up to maxBackoff, so a status
 // line redrawing every few seconds cannot keep a rate limit tripped.
@@ -103,7 +104,7 @@ func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 		}
 	}
 	// Without a login there is no account for the cache to belong to.
-	if cacheErr == nil && !errors.Is(err, ErrNoLogin) {
+	if cacheErr == nil && !errors.Is(err, ErrNoLogin) && time.Since(cachedAt).Abs() <= maxStale {
 		return Snapshot{Body: cached, FetchedAt: cachedAt, Stale: true}, err
 	}
 	return Snapshot{}, err
@@ -188,6 +189,11 @@ func ShortTime(t, now time.Time) string {
 }
 
 const maxBackoff = 30 * time.Minute
+
+// maxStale is the oldest cache shown after a failed fetch. A day rides out an
+// outage, but by then the session limit has reset several times and the
+// weekly one may be far off.
+const maxStale = 24 * time.Hour
 
 // tokenRetry is how long runs with a max age wait after failing to load the
 // token. It is short, so that logging in shows up soon.
