@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -279,6 +280,53 @@ func TestGetTokenErrorIsThrottledBriefly(t *testing.T) {
 		if snap, err := f.Get(context.Background(), c.maxAge); err != nil || string(snap.Body) != okBody || calls.Load() != 1 {
 			t.Errorf("max age %v: got %q, %v after the token loaded", c.maxAge, snap.Body, err)
 		}
+	}
+}
+
+func TestGetTokenTimeoutBacksOff(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	var loads int
+	f.Token = func(ctx context.Context) (string, error) {
+		loads++
+		<-ctx.Done()
+		return "", fmt.Errorf("reading the macOS Keychain: %w", ctx.Err())
+	}
+	get := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		_, err := f.Get(ctx, 5*time.Minute)
+		return err
+	}
+	for i, want := range []time.Duration{5 * time.Minute, 10 * time.Minute, 20 * time.Minute, 30 * time.Minute, 30 * time.Minute} {
+		if err := get(); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("timeout %d: err = %v", i+1, err)
+		}
+		if err := get(); err == nil || loads != i+1 {
+			t.Fatalf("timeout %d: %d token loads, want the next run to wait", i+1, loads)
+		}
+		fl, _ := rooted(t, f).readFailure()
+		if wait := time.Until(fl.Until); !fl.TokenErr || wait > want || wait < want-5*time.Second {
+			t.Errorf("timeout %d: waits %v, want %v", i+1, wait.Round(time.Second), want)
+		}
+		fl.Until = time.Now().Add(-time.Second)
+		rooted(t, f).writeFailure(fl)
+	}
+
+	// While a 401 backs off, a token check that times out also stops checks.
+	fl := failure{Until: time.Now().Add(time.Hour), Status: http.StatusUnauthorized, Count: 1, Token: tokenID("old")}
+	rooted(t, f).writeFailure(fl)
+	loads = 0
+	if err := get(); err == nil || loads != 1 {
+		t.Fatalf("401 backoff: err %v after %d token loads", err, loads)
+	}
+	got, _ := rooted(t, f).readFailure()
+	got.Checked = time.Now().Add(-tokenRetry)
+	rooted(t, f).writeFailure(got)
+	if get(); loads != 1 || !got.TokenErr || got.Count != 2 {
+		t.Errorf("401 backoff: %d token loads, failure %+v; want no second load", loads, got)
+	}
+	if calls.Load() != 0 {
+		t.Errorf("%d requests, want none", calls.Load())
 	}
 }
 

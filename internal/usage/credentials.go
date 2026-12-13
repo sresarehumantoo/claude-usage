@@ -35,6 +35,9 @@ var (
 	goos         = runtime.GOOS
 	readKeychain = func(ctx context.Context, service string) ([]byte, error) {
 		out, err := exec.CommandContext(ctx, "security", "find-generic-password", "-s", service, "-w").Output()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return out, keychainError(err)
 	}
 )

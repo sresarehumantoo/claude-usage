@@ -184,6 +184,9 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 		}
 		if err != nil || tokenID(t) == fl.Token {
 			fl.Checked = now
+			if errors.Is(err, context.DeadlineExceeded) {
+				fl = fl.tokenTimedOut(time.Now(), maxAge)
+			}
 			f.writeFailure(fl)
 			return nil, fl.err()
 		}
@@ -195,7 +198,9 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 			// This keeps the backoff of an outage going on meanwhile.
 			if maxAge > 0 {
 				fl.TokenErr, fl.NoLogin, fl.Err = true, errors.Is(err, ErrNoLogin), stripControl(err.Error())
-				if until := now.Add(min(maxAge, tokenRetry)); until.After(fl.Until) {
+				if errors.Is(err, context.DeadlineExceeded) {
+					fl = fl.tokenTimedOut(time.Now(), maxAge)
+				} else if until := now.Add(min(maxAge, tokenRetry)); until.After(fl.Until) {
 					fl.Until = until
 				}
 				f.writeFailure(fl)
@@ -433,6 +438,19 @@ func (fl failure) clamp(now time.Time, maxAge time.Duration) failure {
 	}
 	if limit := now.Add(maxRetryAfter); fl.RetryAfter.After(limit) {
 		fl.RetryAfter = limit
+	}
+	return fl
+}
+
+// tokenTimedOut backs off after loading the token ran out of time, which on
+// macOS can mean a Keychain prompt nobody answered. Doubling the wait like a
+// failed fetch, instead of retrying after tokenRetry, keeps a background run
+// from raising the prompt again every minute.
+func (fl failure) tokenTimedOut(now time.Time, maxAge time.Duration) failure {
+	fl.TokenErr = true
+	fl.Count++
+	if until := now.Add(backoff(max(maxAge, tokenRetry), fl.Count)); until.After(fl.Until) {
+		fl.Until = until
 	}
 	return fl
 }

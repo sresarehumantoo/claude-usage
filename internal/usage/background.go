@@ -6,8 +6,9 @@ import (
 	"time"
 )
 
-// refreshMarkerTTL outlasts a background refresh, which main bounds at 10s,
-// so a marker left by one that was killed only holds back others this long.
+// refreshMarkerTTL outlasts a background refresh, which main bounds at 10s
+// including the token load, so a marker left by one that was killed only
+// holds back others this long.
 const refreshMarkerTTL = 30 * time.Second
 
 func (f *Fetcher) refreshMarker() string {
