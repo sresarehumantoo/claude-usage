@@ -168,14 +168,10 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	now := time.Now()
 	fl, ok := f.readFailure()
 	fl = fl.clamp(now, maxAge)
-	// Loading the token can run security on macOS, so a backoff is honored
-	// without it. Only a refused token can be cured by a new one, so only then
-	// is the token checked, and at most once per tokenRetry.
 	var token string
 	loaded := false
-	if ok && (now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)) {
-		refused := fl.Status == http.StatusUnauthorized || fl.Status == http.StatusForbidden
-		if fl.TokenErr || !refused || now.Before(fl.RetryAfter) || now.Before(fl.Checked.Add(tokenRetry)) {
+	if ok && fl.backingOff(now, maxAge) {
+		if fl.waiting(now) {
 			return nil, fl.err()
 		}
 		t, err := f.Token(ctx)
@@ -439,6 +435,19 @@ func (fl failure) clamp(now time.Time, maxAge time.Duration) failure {
 		fl.RetryAfter = limit
 	}
 	return fl
+}
+
+func (fl failure) backingOff(now time.Time, maxAge time.Duration) bool {
+	return now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)
+}
+
+// waiting reports whether a refresh during the backoff would only return the
+// recorded failure. Loading the token can run security on macOS, so a backoff
+// is honored without it. Only a refused token can be cured by a new one, so
+// only then is the token checked, and at most once per tokenRetry.
+func (fl failure) waiting(now time.Time) bool {
+	refused := fl.Status == http.StatusUnauthorized || fl.Status == http.StatusForbidden
+	return fl.TokenErr || !refused || now.Before(fl.RetryAfter) || now.Before(fl.Checked.Add(tokenRetry))
 }
 
 func tokenID(token string) string {

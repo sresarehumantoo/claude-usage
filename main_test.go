@@ -433,13 +433,21 @@ func TestRunLineRefreshMarker(t *testing.T) {
 	}
 
 	run([]string{"--line"}, &out, &errOut)
+	if len(*calls) != 1 {
+		t.Errorf("%d refreshes during the backoff, want none", len(*calls)-1)
+	}
+	if err := os.Remove(path + ".failed"); err != nil {
+		t.Fatal(err)
+	}
+	run([]string{"--line"}, &out, &errOut)
+	run([]string{"--line"}, &out, &errOut)
 	old := time.Now().Add(-time.Minute)
 	if err := os.Chtimes(marker, old, old); err != nil {
 		t.Fatal(err)
 	}
 	run([]string{"--line"}, &out, &errOut)
 	if len(*calls) != 3 {
-		t.Errorf("%d refreshes, want 3: after the last one finished and after the marker expired", len(*calls))
+		t.Errorf("%d refreshes, want 3: after the backoff ended and after the marker expired", len(*calls))
 	}
 }
 

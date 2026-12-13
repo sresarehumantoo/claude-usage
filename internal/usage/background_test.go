@@ -86,3 +86,27 @@ func TestClaimRefreshWithoutUsableCache(t *testing.T) {
 		t.Error("claim granted with a file in place of the cache directory")
 	}
 }
+
+func TestClaimRefreshDuringBackoff(t *testing.T) {
+	now := time.Now()
+	for _, tt := range []struct {
+		name string
+		fl   failure
+		want bool
+	}{
+		{"backing off", failure{Until: now.Add(time.Hour), Status: 500}, false},
+		{"retry after", failure{RetryAfter: now.Add(time.Hour), Status: 429}, false},
+		{"token error", failure{Until: now.Add(time.Hour), TokenErr: true}, false},
+		{"refused token checked recently", failure{Until: now.Add(time.Hour), Status: 401, Checked: now}, false},
+		{"refused token due a check", failure{Until: now.Add(time.Hour), Status: 401, Checked: now.Add(-time.Hour)}, true},
+		{"backoff over", failure{Until: now.Add(-time.Second), Status: 500}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newClaimFetcher(t)
+			rooted(t, f).writeFailure(tt.fl)
+			if got := f.ClaimRefresh(time.Hour); got != tt.want {
+				t.Errorf("ClaimRefresh = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

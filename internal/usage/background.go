@@ -16,8 +16,9 @@ func (f *Fetcher) refreshMarker() string {
 
 // ClaimRefresh reports whether the caller should start a background refresh,
 // and if so marks one as started until ReleaseRefresh. It says no without a
-// usable cache, since Get then refuses to fetch with a max age, and while a
-// fetch holds the lock or another refresh is marked as started.
+// usable cache, since Get then refuses to fetch with a max age, while a fetch
+// holds the lock or another refresh is marked as started, and while the
+// backoff after a failure would keep a refresh from calling the API.
 func (f *Fetcher) ClaimRefresh(maxAge time.Duration) bool {
 	if f.CacheFile == "" {
 		return false
@@ -40,6 +41,12 @@ func (f *Fetcher) ClaimRefresh(maxAge time.Duration) bool {
 	defer unlock()
 	if fi, err := g.root.Lstat(g.refreshMarker()); err == nil {
 		if age := time.Since(fi.ModTime()); age >= 0 && age < refreshMarkerTTL {
+			return false
+		}
+	}
+	now := time.Now()
+	if fl, ok := g.readFailure(); ok {
+		if fl = fl.clamp(now, maxAge); fl.backingOff(now, maxAge) && fl.waiting(now) {
 			return false
 		}
 	}
