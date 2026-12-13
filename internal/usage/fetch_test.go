@@ -216,26 +216,6 @@ func TestGetBackoffGrowsWithConsecutiveFailures(t *testing.T) {
 	}
 }
 
-func TestGetAuthFailureBackoffDoesNotGrow(t *testing.T) {
-	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
-		f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
-			http.Error(w, "nope", status)
-		})
-		for i := 0; i < 3; i++ {
-			f.Get(context.Background(), time.Minute)
-			fl, ok := f.readFailure()
-			if wait := time.Until(fl.Until); !ok || fl.Count != 0 || wait > time.Minute || wait < time.Minute-5*time.Second {
-				t.Fatalf("%d, failure %d = %+v, %v; want count 0 and a wait of 1m", status, i+1, fl, ok)
-			}
-			fl.Until = time.Now().Add(-time.Second)
-			f.writeFailure(fl)
-		}
-		if n := calls.Load(); n != 3 {
-			t.Errorf("%d: server called %d times, want 3", status, n)
-		}
-	}
-}
-
 func TestBackoff(t *testing.T) {
 	for _, c := range []struct {
 		base     time.Duration

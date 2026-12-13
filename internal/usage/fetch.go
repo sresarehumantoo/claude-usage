@@ -147,7 +147,7 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	if ok && (now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)) {
 		return nil, errors.New(fl.Err)
 	}
-	body, status, retryAfter, err := f.fetch(ctx, token)
+	body, _, retryAfter, err := f.fetch(ctx, token)
 	if err == nil {
 		f.writeCache(body)
 		f.clearFailure()
@@ -161,14 +161,8 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	}
 	retryAt := next.RetryAfter
 	if maxAge > 0 {
-		// A refused token is retried every maxAge without growing the wait,
-		// so that the refusal clears soon if it was the server's mistake.
-		wait := maxAge
-		if status != http.StatusUnauthorized && status != http.StatusForbidden {
-			next.Count++
-			wait = backoff(maxAge, next.Count)
-		}
-		next.Until = now.Add(max(wait, retryAfter))
+		next.Count++
+		next.Until = now.Add(max(backoff(maxAge, next.Count), retryAfter))
 		retryAt = next.Until
 	}
 	if retryAt.After(now) {
