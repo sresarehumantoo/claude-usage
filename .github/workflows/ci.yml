@@ -26,7 +26,7 @@ jobs:
           version: v2.15.0
           install-mode: goinstall
       - name: shellcheck
-        run: shellcheck claude-usage.tmux
+        run: shellcheck claude-usage.tmux scripts/test-plugin.sh
 
   build-and-test:
     runs-on: ${{ matrix.os }}
@@ -49,6 +49,25 @@ jobs:
           go-version-file: ${{ matrix.go-file }}
       - run: go build ./...
       - run: go test -race ./...
+
+  tmux-plugin:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            install: sudo apt-get update -q && sudo apt-get install -y -q tmux
+            bash: bash
+          - os: macos-latest
+            install: brew install tmux
+            bash: /bin/bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install tmux
+        run: ${{ matrix.install }}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+      - run: make test-plugin PLUGIN_BASH=${{ matrix.bash }}
 
   govulncheck:
     runs-on: ubuntu-latest
