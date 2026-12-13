@@ -110,3 +110,19 @@ func TestClaimRefreshDuringBackoff(t *testing.T) {
 		})
 	}
 }
+
+func TestClaimRefreshMarkerFromTheFuture(t *testing.T) {
+	for skew, want := range map[time.Duration]bool{500 * time.Millisecond: false, time.Hour: true} {
+		f := newClaimFetcher(t)
+		if !f.ClaimRefresh(time.Minute) {
+			t.Fatal("first claim refused")
+		}
+		at := time.Now().Add(skew)
+		if err := os.Chtimes(f.CacheFile+".refreshing", at, at); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.ClaimRefresh(time.Minute); got != want {
+			t.Errorf("marker %v ahead: claim = %v, want %v", skew, got, want)
+		}
+	}
+}

@@ -40,7 +40,7 @@ func (f *Fetcher) ClaimRefresh(maxAge time.Duration) bool {
 	}
 	defer unlock()
 	if fi, err := g.root.Lstat(g.refreshMarker()); err == nil {
-		if age := time.Since(fi.ModTime()); age >= 0 && age < refreshMarkerTTL {
+		if age := time.Since(fi.ModTime()); age > -clockSkew && age < refreshMarkerTTL {
 			return false
 		}
 	}
