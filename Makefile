@@ -1,8 +1,9 @@
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+PLUGIN_BASH ?= bash
 
-.PHONY: build install uninstall test fmt fmt-check vet lint ci clean
+.PHONY: build install uninstall test test-plugin fmt fmt-check vet lint ci clean
 
 build:
 	go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o bin/claude-usage .
@@ -17,6 +18,9 @@ uninstall:
 test:
 	go test -race ./...
 
+test-plugin:
+	$(PLUGIN_BASH) scripts/test-plugin.sh
+
 fmt:
 	gofmt -s -w .
 
@@ -28,9 +32,9 @@ vet:
 
 lint:
 	golangci-lint run ./...
-	shellcheck claude-usage.tmux
+	shellcheck claude-usage.tmux scripts/test-plugin.sh
 
-ci: fmt-check vet lint test
+ci: fmt-check vet lint test $(if $(shell command -v tmux 2>/dev/null),test-plugin)
 
 clean:
 	rm -rf bin dist

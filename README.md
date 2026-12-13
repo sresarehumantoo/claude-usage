@@ -119,8 +119,10 @@ tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_
 ## Development
 
 ```sh
-make test   # go test -race ./...
-make ci     # gofmt, go vet, golangci-lint, shellcheck and tests, as CI runs them
+make test          # go test -race ./...
+make test-plugin   # the tmux plugin against a private tmux server and a stub binary
+make ci            # gofmt, go vet, golangci-lint, shellcheck and tests, as CI runs them,
+                   # and test-plugin if tmux is installed
 ```
 
 ## License
