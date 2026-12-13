@@ -1,7 +1,9 @@
 package usage
 
 import (
+	"encoding/json"
 	"os"
+	"reflect"
 	"testing"
 )
 
@@ -58,7 +60,7 @@ func TestAllLimitsFallsBackToWindows(t *testing.T) {
 }
 
 func TestAllLimitsEmpty(t *testing.T) {
-	u, err := Parse([]byte(`{}`))
+	u, err := Parse([]byte(`{"limits":[],"five_hour":null}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,11 +69,133 @@ func TestAllLimitsEmpty(t *testing.T) {
 	}
 }
 
-func TestParseRejectsInvalidJSON(t *testing.T) {
-	if _, err := Parse([]byte(`not json`)); err == nil {
-		t.Error("want an error")
+func TestParseRejects(t *testing.T) {
+	for _, body := range []string{`not json`, `{"limits":[`, `[]`, `null`, `"x"`, `{}`, `{"error":{"type":"rate_limit_error"}}`} {
+		if _, err := Parse([]byte(body)); err == nil {
+			t.Errorf("%s: want an error", body)
+		}
 	}
 }
+
+func TestParseFixtureMatchesPlainDecode(t *testing.T) {
+	body, err := os.ReadFile("testdata/usage.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want Usage
+	if err := json.Unmarshal(body, &want); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadFixture(t); !reflect.DeepEqual(got, &want) {
+		t.Errorf("got  %+v\nwant %+v", got, want)
+	}
+}
+
+func TestParseToleratesBadFields(t *testing.T) {
+	const good = `{"kind":"weekly_all","percent":4}`
+	type lim struct {
+		kind   string
+		value  float64
+		resets bool
+		scope  string
+	}
+	tests := []struct {
+		name string
+		body string
+		want []lim
+	}{
+		{"empty resets_at", `{"limits":[{"kind":"session","percent":5,"resets_at":""},` + good + `]}`,
+			[]lim{{"session", 5, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"numeric resets_at", `{"limits":[{"kind":"session","percent":5,"resets_at":1765000000},` + good + `]}`,
+			[]lim{{"session", 5, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"null resets_at", `{"limits":[{"kind":"session","percent":5,"resets_at":null},` + good + `]}`,
+			[]lim{{"session", 5, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"garbage resets_at", `{"limits":[{"kind":"session","percent":5,"resets_at":"soon"},` + good + `]}`,
+			[]lim{{"session", 5, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"valid resets_at", `{"limits":[{"kind":"session","percent":5,"resets_at":"2026-12-08T22:10:00Z"}]}`,
+			[]lim{{"session", 5, true, ""}}},
+		{"numeric string percent", `{"limits":[{"kind":"session","percent":"5"},` + good + `]}`,
+			[]lim{{"session", 5, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"non-numeric string percent", `{"limits":[{"kind":"session","percent":"five"},` + good + `]}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"NaN string percent", `{"limits":[{"kind":"session","percent":"NaN"},` + good + `]}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"bool percent", `{"limits":[{"kind":"session","percent":true},` + good + `]}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"missing percent", `{"limits":[{"kind":"session"},` + good + `]}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"only percent_precise", `{"limits":[{"kind":"session","percent":null,"percent_precise":5.5},` + good + `]}`,
+			[]lim{{"session", 5.5, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"bad percent_precise", `{"limits":[{"kind":"session","percent":5,"percent_precise":"x"},` + good + `]}`,
+			[]lim{{"session", 5, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"numeric kind", `{"limits":[{"kind":3,"percent":5},` + good + `]}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"missing kind", `{"limits":[{"percent":5},` + good + `]}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"non-object entries", `{"limits":[null,"x",7,[],` + good + `]}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"string is_active", `{"limits":[{"kind":"session","percent":5,"is_active":"yes"},` + good + `]}`,
+			[]lim{{"session", 5, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"string scope", `{"limits":[{"kind":"weekly_scoped","percent":5,"scope":"x"},` + good + `]}`,
+			[]lim{{"weekly_scoped", 5, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"numeric display_name", `{"limits":[{"kind":"weekly_scoped","percent":5,"scope":{"model":{"display_name":5}}},` + good + `]}`,
+			[]lim{{"weekly_scoped", 5, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"limits object falls back to windows", `{"limits":{},"five_hour":{"utilization":28,"utilization_precise":27.1},"seven_day":{"utilization":4}}`,
+			[]lim{{"session", 27.1, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"limits string falls back to windows", `{"limits":"x","seven_day":{"utilization":4}}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"all entries bad falls back to windows", `{"limits":[{"kind":"session","percent":"x"}],"seven_day":{"utilization":4}}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"bad window", `{"five_hour":"x","seven_day":{"utilization":4}}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"window without utilization", `{"five_hour":{"resets_at":"2026-12-08T22:10:00Z"},"seven_day":{"utilization":4}}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"window with bad resets_at", `{"five_hour":{"utilization":5,"resets_at":1765000000},"seven_day":{"utilization":4}}`,
+			[]lim{{"session", 5, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"window with only utilization_precise", `{"five_hour":{"utilization":"x","utilization_precise":5.5}}`,
+			[]lim{{"session", 5.5, false, ""}}},
+		{"bad extra_usage", `{"extra_usage":"x","limits":[` + good + `]}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u, err := Parse([]byte(tt.body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []lim
+			for _, l := range u.AllLimits() {
+				got = append(got, lim{l.Kind, l.Value(), l.ResetsAt != nil, l.ScopeName()})
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got  %v\nwant %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseExtraUsage(t *testing.T) {
+	tests := []struct {
+		body string
+		want *ExtraUsage
+	}{
+		{`{"extra_usage":null}`, nil},
+		{`{"extra_usage":"x"}`, nil},
+		{`{"extra_usage":{"is_enabled":"yes","utilization":"x"}}`, &ExtraUsage{}},
+		{`{"extra_usage":{"is_enabled":true,"utilization":12}}`, &ExtraUsage{IsEnabled: true, Utilization: ptr(12.0)}},
+	}
+	for _, tt := range tests {
+		u, err := Parse([]byte(tt.body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(u.ExtraUsage, tt.want) {
+			t.Errorf("%s: got %+v, want %+v", tt.body, u.ExtraUsage, tt.want)
+		}
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
 
 func TestWindowPrefersUtilizationPrecise(t *testing.T) {
 	tests := []struct {
