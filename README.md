@@ -56,7 +56,7 @@ Responses are cached in the user cache directory (`~/.cache/claude-usage` on Lin
 
 ## tmux plugin
 
-Requires tmux 3.0 or newer. Put `#{claude_usage}` where you want it in `status-right` (or `status-left`) before TPM runs, and add the plugin:
+Requires tmux 3.1 or newer; on an older one the plugin shows a message and leaves the segment out. Ubuntu 20.04 ships 3.0a, so there build a [release](https://github.com/tmux/tmux/releases) from source or install tmux with Homebrew. Put `#{claude_usage}` where you want it in `status-right` (or `status-left`) before TPM runs, and add the plugin:
 
 ```tmux
 set -g status-right '#{claude_usage}%R'
@@ -88,7 +88,7 @@ The plugin uses `bin/claude-usage` in the plugin directory, building or rebuildi
 
 tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment shows that one account in every pane, whichever account each pane's Claude Code uses.
 
-Option values must not contain `'`. An `@claude-usage-scoped` value other than `off`, `warn` or `always` shows a message when the plugin loads and leaves the segment out, and `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it is drawn in the `status-right-style` foreground.
+Option values must not contain `'`. An `@claude-usage-scoped` value other than `off`, `warn` or `always` shows a message when the plugin loads and leaves the segment out, and `warn` or `always` needs a `claude-usage` binary that supports `--scoped`. The segment only sets foreground colors, so it inherits the background of whatever segment it sits in, and text after it keeps the color set before it.
 
 ## Development
 
