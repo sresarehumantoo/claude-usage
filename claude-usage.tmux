@@ -59,6 +59,7 @@ binary() {
 
 main() {
     local bin match cmd scoped segment opt value new before
+    local bin match cmd segment opt value new before config_dir
     bin=$(binary)
     if [[ -z "$bin" ]]; then
         tmux display-message "claude-usage: binary not found; run 'make install' in the plugin dir or set @claude-usage-bin"
@@ -82,6 +83,10 @@ main() {
             return
             ;;
     esac
+    config_dir=$(option @claude-usage-config-dir "")
+    if [[ -n "$config_dir" ]]; then
+        cmd+=" --config-dir '$(escape_job "$config_dir")'"
+    fi
 
     segment="#{?#{m/r:$match,#{pane_current_command}},#($(escape_cond "$cmd"))$(escape_cond "$(option @claude-usage-suffix ' ')"),}"
 
