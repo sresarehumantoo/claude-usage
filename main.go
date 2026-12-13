@@ -107,7 +107,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func staleNote(snap usage.Snapshot, err error, now time.Time) string {
-	s := "cached data from " + snap.FetchedAt.Local().Format("15:04")
+	at := snap.FetchedAt.In(now.Location())
+	layout := "15:04"
+	if y, m, d := now.Date(); at.Before(time.Date(y, m, d, 0, 0, 0, 0, now.Location())) {
+		layout = "Mon 2 Jan 15:04"
+	}
+	s := "cached data from " + at.Format(layout)
 	if age := now.Sub(snap.FetchedAt); age >= time.Minute {
 		s += " (" + render.Remaining(age) + " ago)"
 	}

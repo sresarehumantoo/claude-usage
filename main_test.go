@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -73,6 +74,22 @@ func TestRunNoLimits(t *testing.T) {
 	out.Reset()
 	if code := run([]string{"--tmux", "--max-age", "1h"}, &out, &errOut); code != 0 || out.Len() != 0 {
 		t.Errorf("tmux: exit %d, stdout %q", code, out.String())
+	}
+}
+
+func TestStaleNote(t *testing.T) {
+	now := time.Date(2026, 12, 8, 18, 0, 0, 0, time.UTC)
+	err := errors.New("boom")
+	for at, want := range map[time.Time]string{
+		now.Add(-20 * time.Second):              "cached data from 17:59: boom",
+		now.Add(-30 * time.Minute):              "cached data from 17:30 (30m ago): boom",
+		now.Add(-18 * time.Hour):                "cached data from 00:00 (18h00m ago): boom",
+		now.Add(-18*time.Hour - 10*time.Minute): "cached data from Mon 7 Dec 23:50 (18h10m ago): boom",
+		now.Add(-50 * time.Hour):                "cached data from Sun 6 Dec 16:00 (2d2h ago): boom",
+	} {
+		if got := staleNote(usage.Snapshot{FetchedAt: at, Stale: true}, err, now); got != want {
+			t.Errorf("got  %q\nwant %q", got, want)
+		}
 	}
 }
 
