@@ -144,8 +144,13 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	if !loaded {
 		t, err := f.Token()
 		if err != nil {
+			// This keeps the backoff of an outage going on meanwhile.
 			if maxAge > 0 {
-				f.writeFailure(failure{Until: now.Add(min(maxAge, tokenRetry)), RetryAfter: fl.RetryAfter, Err: stripControl(err.Error()), TokenErr: true, NoLogin: errors.Is(err, ErrNoLogin)})
+				fl.TokenErr, fl.NoLogin, fl.Err = true, errors.Is(err, ErrNoLogin), stripControl(err.Error())
+				if until := now.Add(min(maxAge, tokenRetry)); until.After(fl.Until) {
+					fl.Until = until
+				}
+				f.writeFailure(fl)
 			}
 			return nil, err
 		}

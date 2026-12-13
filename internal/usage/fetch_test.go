@@ -269,6 +269,31 @@ func TestGetTokenErrorIsThrottledBriefly(t *testing.T) {
 	}
 }
 
+func TestGetTokenErrorKeepsBackoff(t *testing.T) {
+	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "down", http.StatusServiceUnavailable)
+	})
+	f.Get(context.Background(), time.Minute)
+	fl, _ := f.readFailure()
+	fl.Count, fl.Until = 5, time.Now().Add(-time.Second)
+	f.writeFailure(fl)
+
+	f.Token = func() (string, error) { return "", errors.New("keychain locked") }
+	f.Get(context.Background(), time.Minute)
+	got, _ := f.readFailure()
+	if wait := time.Until(got.Until); got.Count != 5 || got.Token != tokenID("tok") || !got.TokenErr || wait > tokenRetry || wait < tokenRetry-5*time.Second {
+		t.Errorf("failure after a token error = %+v, want count 5, the token's ID and a wait of %v", got, tokenRetry)
+	}
+
+	got.Until = time.Now().Add(-time.Second)
+	f.writeFailure(got)
+	f.Token = func() (string, error) { return "tok", nil }
+	f.Get(context.Background(), time.Minute)
+	if got, _ = f.readFailure(); got.Count != 6 || got.TokenErr || time.Until(got.Until) < 29*time.Minute {
+		t.Errorf("next failure = %+v, want count 6 and the full backoff", got)
+	}
+}
+
 func TestParseRetryAfter(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	for v, want := range map[string]time.Duration{
