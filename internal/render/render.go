@@ -3,6 +3,7 @@ package render
 import (
 	"fmt"
 	"io"
+	"math"
 	"strings"
 	"time"
 
@@ -25,6 +26,15 @@ type TmuxColors struct {
 	Levels [3]string
 	Dim    string
 }
+
+// Scoped selects which per-model weekly limits Tmux shows.
+type Scoped string
+
+const (
+	ScopedOff    Scoped = "off"
+	ScopedWarn   Scoped = "warn"
+	ScopedAlways Scoped = "always"
+)
 
 func Label(l usage.Limit) string {
 	switch l.Kind {
@@ -58,20 +68,53 @@ func Remaining(d time.Duration) string {
 	return fmt.Sprintf("%dm", mins)
 }
 
-func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, stale bool, now time.Time) string {
+// scopeLabel keeps only [a-z0-9-] because tmux interprets #[...] and #(...)
+// in the segment, and the name comes from an undocumented API. It drops
+// "claude", version numbers and parentheticals, so "Claude Opus 4.5" becomes
+// "opus".
+func scopeLabel(name string) string {
+	if i := strings.IndexByte(name, '('); i >= 0 {
+		name = name[:i]
+	}
+	words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < '0' || r > '9')
+	})
+	var kept []string
+	for _, w := range words {
+		if w != "claude" && !strings.ContainsAny(w, "0123456789") {
+			kept = append(kept, w)
+		}
+	}
+	if len(kept) == 0 {
+		kept = words
+	}
+	return strings.Join(kept, "-")
+}
+
+func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool, now time.Time) string {
 	var parts []string
 	for _, l := range u.AllLimits() {
+		p := l.Value()
 		var s string
 		switch l.Kind {
 		case usage.KindSession:
 			s = "5h"
 		case usage.KindWeeklyAll:
 			s = "wk"
+		case usage.KindWeeklyScoped:
+			if scoped != ScopedAlways && (scoped != ScopedWarn || th.Level(p) == 0) {
+				continue
+			}
+			s = scopeLabel(l.ScopeName())
+			if s == "" {
+				s = "scoped"
+			}
 		default:
 			continue
 		}
-		p := l.Value()
-		s = fmt.Sprintf("#[fg=%s]%s #[fg=%s]%.0f%%", c.Dim, s, c.Levels[th.Level(p)], p)
+		// Rounding down keeps the shown number below a threshold until the
+		// color says it has been reached.
+		s = fmt.Sprintf("#[fg=%s]%s #[fg=%s]%.0f%%", c.Dim, s, c.Levels[th.Level(p)], math.Floor(p))
 		if l.Kind == usage.KindSession && l.ResetsAt != nil {
 			s += fmt.Sprintf(" #[fg=%s]%s", c.Dim, Remaining(l.ResetsAt.Sub(now)))
 		}
@@ -84,7 +127,9 @@ func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, stale bool, now time.Time
 	if stale {
 		line += fmt.Sprintf(" #[fg=%s]?", c.Dim)
 	}
-	return line
+	// tmux 3.0 has no push-default/pop-default to restore the style the
+	// segment was inserted into, so fall back to the default foreground.
+	return line + "#[fg=default]"
 }
 
 func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, now time.Time) {
@@ -108,7 +153,7 @@ func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, now time.T
 		code := levelCodes[th.Level(p)]
 		filled := int(min(max(p, 0), 100)/100*barWidth + 0.5)
 		bar := paint(code, strings.Repeat("█", filled)) + paint("2", strings.Repeat("░", barWidth-filled))
-		line := fmt.Sprintf("%-*s  %s %s", width, Label(l), bar, paint(code, fmt.Sprintf("%5.1f%%", p)))
+		line := fmt.Sprintf("%-*s  %s %s", width, Label(l), bar, paint(code, fmt.Sprintf("%5.1f%%", math.Floor(p*10)/10)))
 		if l.ResetsAt != nil {
 			local := l.ResetsAt.In(now.Location())
 			when := local.Format("15:04")

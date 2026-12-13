@@ -56,8 +56,8 @@ func TestLevel(t *testing.T) {
 
 func TestTmux(t *testing.T) {
 	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
-	got := Tmux(parse(t, sample), Thresholds{50, 80}, c, false, now)
-	want := "#[fg=d]5h #[fg=g]27% #[fg=d]4h10m #[fg=d]· #[fg=d]wk #[fg=g]4%"
+	got := Tmux(parse(t, sample), Thresholds{50, 80}, c, ScopedOff, false, now)
+	want := "#[fg=d]5h #[fg=g]27% #[fg=d]4h10m #[fg=d]· #[fg=d]wk #[fg=g]3%#[fg=default]"
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
@@ -66,17 +66,93 @@ func TestTmux(t *testing.T) {
 func TestTmuxStaleAndColors(t *testing.T) {
 	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
 	u := parse(t, `{"limits":[{"kind":"session","percent":85},{"kind":"weekly_all","percent":60}]}`)
-	got := Tmux(u, Thresholds{50, 80}, c, true, now)
-	want := "#[fg=d]5h #[fg=r]85% #[fg=d]· #[fg=d]wk #[fg=y]60% #[fg=d]?"
+	got := Tmux(u, Thresholds{50, 80}, c, ScopedOff, true, now)
+	want := "#[fg=d]5h #[fg=r]85% #[fg=d]· #[fg=d]wk #[fg=y]60% #[fg=d]?#[fg=default]"
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 }
 
+func TestTmuxRoundsDown(t *testing.T) {
+	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
+	for p, want := range map[string]string{
+		"49.9":  "#[fg=g]49%",
+		"50":    "#[fg=y]50%",
+		"79.6":  "#[fg=y]79%",
+		"79.99": "#[fg=y]79%",
+		"80":    "#[fg=r]80%",
+		"99.7":  "#[fg=r]99%",
+		"100":   "#[fg=r]100%",
+	} {
+		u := parse(t, `{"limits":[{"kind":"weekly_all","percent":0,"percent_precise":`+p+`}]}`)
+		got := Tmux(u, Thresholds{50, 80}, c, ScopedOff, false, now)
+		if want := "#[fg=d]wk " + want + "#[fg=default]"; got != want {
+			t.Errorf("%s: got %q, want %q", p, got, want)
+		}
+	}
+}
+
 func TestTmuxEmpty(t *testing.T) {
 	u := parse(t, `{"limits":[{"kind":"weekly_scoped","percent":10}]}`)
-	if got := Tmux(u, Thresholds{50, 80}, TmuxColors{}, false, now); got != "" {
+	if got := Tmux(u, Thresholds{50, 80}, TmuxColors{}, ScopedOff, false, now); got != "" {
 		t.Errorf("got %q, want empty", got)
+	}
+}
+
+func TestTmuxScoped(t *testing.T) {
+	const (
+		wk    = `{"kind":"weekly_all","percent":4}`
+		reset = `,"resets_at":"2026-12-15T17:00:00Z"`
+	)
+	scopedLimit := func(name, percent, extra string) string {
+		return `{"kind":"weekly_scoped","percent":` + percent + extra + `,"scope":{"model":{"display_name":"` + name + `"}}}`
+	}
+	body := func(limits ...string) string {
+		return `{"limits":[` + strings.Join(limits, ",") + `]}`
+	}
+	tests := []struct {
+		name   string
+		body   string
+		scoped Scoped
+		want   string
+	}{
+		{"off hides critical", body(wk, scopedLimit("Fable", "90", reset)), ScopedOff, "#[fg=d]wk #[fg=g]4%"},
+		{"always shows low, never a reset time", body(wk, scopedLimit("Fable", "12", reset)), ScopedAlways,
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=g]12%"},
+		{"warn hides below threshold", body(wk, scopedLimit("Fable", "49", `,"percent_precise":49.9`+reset)), ScopedWarn,
+			"#[fg=d]wk #[fg=g]4%"},
+		{"warn shows at threshold", body(wk, scopedLimit("Fable", "50", reset)), ScopedWarn,
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=y]50%"},
+		{"warn shows critical", body(wk, scopedLimit("Opus", "85", reset)), ScopedWarn,
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]opus #[fg=r]85%"},
+		{"always without scoped limits", body(wk), ScopedAlways, "#[fg=d]wk #[fg=g]4%"},
+		{"warn without scoped limits", body(wk), ScopedWarn, "#[fg=d]wk #[fg=g]4%"},
+		{"always multiple", body(wk, scopedLimit("Opus", "30", reset), scopedLimit("Fable", "85", reset)), ScopedAlways,
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]opus #[fg=g]30% #[fg=d]· #[fg=d]fable #[fg=r]85%"},
+		{"warn multiple", body(wk, scopedLimit("Opus", "30", reset), scopedLimit("Fable", "85", reset)), ScopedWarn,
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=r]85%"},
+		{"no reset time or name", body(wk, `{"kind":"weekly_scoped","percent":7}`), ScopedAlways,
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]scoped #[fg=g]7%"},
+		{"scoped only", body(scopedLimit("Fable", "60", "")), ScopedWarn, "#[fg=d]fable #[fg=y]60%"},
+		{"tmux syntax in name", body(scopedLimit("#(touch /tmp/x)#[fg=red]Opus", "12", "")), ScopedAlways,
+			"#[fg=d]scoped #[fg=g]12%"},
+		{"name with nothing safe", body(scopedLimit("#[]#()", "12", "")), ScopedAlways, "#[fg=d]scoped #[fg=g]12%"},
+		{"claude and version dropped", body(scopedLimit("Claude Opus 4.5", "12", "")), ScopedAlways, "#[fg=d]opus #[fg=g]12%"},
+		{"multi-word name", body(scopedLimit("Claude Opus Max 4", "12", "")), ScopedAlways, "#[fg=d]opus-max #[fg=g]12%"},
+		{"punctuation between words", body(scopedLimit("Opus - Max", "12", "")), ScopedAlways, "#[fg=d]opus-max #[fg=g]12%"},
+		{"parenthetical dropped", body(scopedLimit("Claude Sonnet 4.5 (1M context)", "12", "")), ScopedAlways, "#[fg=d]sonnet #[fg=g]12%"},
+		{"tmux syntax after a name", body(scopedLimit("Opus#[fg=red]", "12", "")), ScopedAlways, "#[fg=d]opus-fg-red #[fg=g]12%"},
+		{"name that is only claude", body(scopedLimit("Claude", "12", "")), ScopedAlways, "#[fg=d]claude #[fg=g]12%"},
+		{"name that is only a version", body(scopedLimit("4.5", "12", "")), ScopedAlways, "#[fg=d]4-5 #[fg=g]12%"},
+	}
+	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Tmux(parse(t, tt.body), Thresholds{50, 80}, c, tt.scoped, false, now)
+			if want := tt.want + "#[fg=default]"; got != want {
+				t.Errorf("got  %q\nwant %q", got, want)
+			}
+		})
 	}
 }
 
@@ -102,5 +178,20 @@ func TestTerminal(t *testing.T) {
 	}
 	if n := strings.Count(lines[0], "█"); n != 8 {
 		t.Errorf("session bar has %d filled cells, want 8", n)
+	}
+}
+
+func TestTerminalRoundsDown(t *testing.T) {
+	for p, want := range map[string]string{
+		"79.94": "\x1b[33m 79.9%",
+		"79.96": "\x1b[33m 79.9%",
+		"80":    "\x1b[31m 80.0%",
+		"99.97": "\x1b[31m 99.9%",
+	} {
+		var buf bytes.Buffer
+		Terminal(&buf, parse(t, `{"limits":[{"kind":"weekly_all","percent":0,"percent_precise":`+p+`}]}`), Thresholds{50, 80}, true, now)
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("%s: output lacks %q:\n%q", p, want, buf.String())
+		}
 	}
 }
