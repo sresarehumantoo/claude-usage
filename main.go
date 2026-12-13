@@ -75,6 +75,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if snap.Body[len(snap.Body)-1] != '\n' {
 			fmt.Fprintln(stdout)
 		}
+		if snap.Stale {
+			fmt.Fprintf(stderr, "claude-usage: showing %s\n", staleNote(snap, err, time.Now()))
+		}
 		return 0
 	}
 
@@ -93,9 +96,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	render.Terminal(stdout, u, th, colorEnabled(stdout), now)
 	if snap.Stale {
-		fmt.Fprintf(stderr, "\nShowing cached data from %s: %v\n", snap.FetchedAt.Local().Format("15:04"), err)
+		fmt.Fprintf(stderr, "\nShowing %s\n", staleNote(snap, err, now))
 	}
 	return 0
+}
+
+func staleNote(snap usage.Snapshot, err error, now time.Time) string {
+	s := "cached data from " + snap.FetchedAt.Local().Format("15:04")
+	if age := now.Sub(snap.FetchedAt); age >= time.Minute {
+		s += " (" + render.Remaining(age) + " ago)"
+	}
+	return fmt.Sprintf("%s: %v", s, err)
 }
 
 func newFetcher() *usage.Fetcher {

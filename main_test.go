@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -72,5 +73,26 @@ func TestRunNoLimits(t *testing.T) {
 	out.Reset()
 	if code := run([]string{"--tmux", "--max-age", "1h"}, &out, &errOut); code != 0 || out.Len() != 0 {
 		t.Errorf("tmux: exit %d, stdout %q", code, out.String())
+	}
+}
+
+func TestRunJSONWarnsWhenStale(t *testing.T) {
+	const body = `{"limits":[{"kind":"session","percent":5}]}`
+	path := writeCache(t, body, 2*time.Hour)
+	failed := fmt.Sprintf(`{"until":%q,"error":"usage API returned 429 Too Many Requests","count":1}`, time.Now().Add(time.Hour).Format(time.RFC3339))
+	if err := os.WriteFile(path+".failed", []byte(failed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--json", "--max-age", "1m"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errOut.String())
+	}
+	if out.String() != body+"\n" {
+		t.Errorf("stdout %q, want the cached body", out.String())
+	}
+	for _, s := range []string{"cached data from", "(2h00m ago)", "429 Too Many Requests"} {
+		if !strings.Contains(errOut.String(), s) {
+			t.Errorf("stderr %q lacks %q", errOut.String(), s)
+		}
 	}
 }
