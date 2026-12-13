@@ -23,12 +23,32 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+const helpText = `
+Credentials, in order:
+  1. CLAUDE_CODE_OAUTH_TOKEN, if set
+  2. $CLAUDE_CONFIG_DIR/.credentials.json, by default ~/.claude/.credentials.json
+  3. on macOS, the "Claude Code-credentials" Keychain item
+The token is never refreshed here; if it has expired, start claude once.
+
+Environment:
+  CLAUDE_CODE_OAUTH_TOKEN  access token to use instead of Claude Code's login
+  CLAUDE_CONFIG_DIR        Claude Code's config directory (default ~/.claude)
+  NO_COLOR                 turn off color in the terminal
+
+Exit status:
+  0  usage shown, possibly from the cache after a failed fetch (the error
+     goes to stderr); with --tmux, also when there is nothing to show
+  1  nothing to show: no login, the fetch failed with nothing cached, or
+     the response could not be read
+  2  invalid flags
+`
+
 func run(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("claude-usage", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "print the raw API response")
 	tmux := fs.Bool("tmux", false, "print a compact line with tmux styles for status-right")
-	maxAge := fs.Duration("max-age", -1, "reuse a cached response younger than this (default 0, or 5m with --tmux)")
+	maxAge := fs.Duration("max-age", 0, "reuse a cached response younger than this (default 0, or 5m with --tmux)")
 	warnAt := fs.Float64("warn", 50, "percent at which a limit shows as warning")
 	critAt := fs.Float64("crit", 80, "percent at which a limit shows as critical")
 	okColor := fs.String("ok-color", "green", "tmux color below --warn")
@@ -37,8 +57,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	dimColor := fs.String("dim-color", "colour244", "tmux color for labels and reset times")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: claude-usage [flags]\n\nShow Claude subscription usage: the 5h session and weekly limits.\n\n")
+		fmt.Fprintf(stderr, "Usage: claude-usage [flags]\n\nShow Claude subscription usage: the 5h session and weekly limits.\n\nFlags:\n")
 		fs.PrintDefaults()
+		fmt.Fprint(stderr, helpText)
 	}
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -50,11 +71,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "claude-usage", version)
 		return 0
 	}
-	if *maxAge < 0 {
-		*maxAge = 0
-		if *tmux {
-			*maxAge = 5 * time.Minute
-		}
+	maxAgeSet := false
+	fs.Visit(func(fl *flag.Flag) { maxAgeSet = maxAgeSet || fl.Name == "max-age" })
+	if *tmux && !maxAgeSet {
+		*maxAge = 5 * time.Minute
 	}
 
 	f := newFetcher()

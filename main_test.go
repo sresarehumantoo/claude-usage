@@ -30,6 +30,35 @@ func TestRunBadFlag(t *testing.T) {
 	}
 }
 
+func TestRunHelp(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--help"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	help := errOut.String()
+	if strings.Contains(help, "-1ns") {
+		t.Errorf("help shows the internal --max-age default:\n%s", help)
+	}
+	for _, s := range []string{"(default 0, or 5m with --tmux)", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "NO_COLOR", "Keychain", "Exit status"} {
+		if !strings.Contains(help, s) {
+			t.Errorf("help lacks %q:\n%s", s, help)
+		}
+	}
+}
+
+func TestRunTmuxMaxAgeDefault(t *testing.T) {
+	path := writeCache(t, `{"limits":[{"kind":"session","percent":5}]}`, 2*time.Minute)
+	writeFailure(t, path, "usage API returned 500 Internal Server Error")
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--tmux"}, &out, &errOut); code != 0 || strings.HasSuffix(out.String(), "?") {
+		t.Errorf("exit %d, stdout %q, want the 2m old cache as fresh", code, out.String())
+	}
+	out.Reset()
+	if code := run([]string{"--tmux", "--max-age", "1m"}, &out, &errOut); code != 0 || !strings.HasSuffix(out.String(), "?") {
+		t.Errorf("--max-age 1m: exit %d, stdout %q, want the cache as stale", code, out.String())
+	}
+}
+
 func TestRunTmuxWithoutLoginPrintsNothing(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
@@ -41,8 +70,8 @@ func TestRunTmuxWithoutLoginPrintsNothing(t *testing.T) {
 	}
 }
 
-// writeCache seeds the response cache so run never calls the API: pass a
-// --max-age longer than age to use it as fresh.
+// writeCache seeds the response cache. To keep run from calling the API, pass
+// a --max-age longer than age, or call writeFailure and pass any --max-age.
 func writeCache(t *testing.T, body string, age time.Duration) string {
 	t.Helper()
 	const token = "sk-ant-oat01-test"
@@ -63,6 +92,14 @@ func writeCache(t *testing.T, body string, age time.Duration) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func writeFailure(t *testing.T, cache, msg string) {
+	t.Helper()
+	b := fmt.Sprintf(`{"until":%q,"error":%q,"count":1}`, time.Now().Add(time.Hour).Format(time.RFC3339), msg)
+	if err := os.WriteFile(cache+".failed", []byte(b), 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRunNoLimits(t *testing.T) {
@@ -106,10 +143,7 @@ func TestRunJSONRejectsInvalidCache(t *testing.T) {
 func TestRunJSONWarnsWhenStale(t *testing.T) {
 	const body = `{"limits":[{"kind":"session","percent":5}]}`
 	path := writeCache(t, body, 2*time.Hour)
-	failed := fmt.Sprintf(`{"until":%q,"error":"usage API returned 429 Too Many Requests","count":1}`, time.Now().Add(time.Hour).Format(time.RFC3339))
-	if err := os.WriteFile(path+".failed", []byte(failed), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFailure(t, path, "usage API returned 429 Too Many Requests")
 	var out, errOut bytes.Buffer
 	if code := run([]string{"--json", "--max-age", "1m"}, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, errOut.String())
