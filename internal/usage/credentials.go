@@ -54,7 +54,7 @@ func ConfigDir(override string) string {
 	if override == "" {
 		return os.Getenv("CLAUDE_CONFIG_DIR")
 	}
-	if override == "~" || strings.HasPrefix(override, "~") && os.IsPathSeparator(override[1]) {
+	if homeRelative(override) {
 		home, err := os.UserHomeDir()
 		if err != nil {
 			return override
@@ -66,6 +66,10 @@ func ConfigDir(override string) string {
 		return home + override[1:]
 	}
 	return override
+}
+
+func homeRelative(dir string) bool {
+	return dir == "~" || strings.HasPrefix(dir, "~") && os.IsPathSeparator(dir[1])
 }
 
 // CredentialsDir is the directory holding .credentials.json for configDir, or
@@ -96,6 +100,11 @@ func KeychainService(configDir string) string {
 // ConfigDir), falling back to the Keychain on macOS. It never refreshes the
 // token: that would rotate the refresh token out from under Claude Code.
 func LoadCredentials(configDir string, now time.Time) (Credentials, error) {
+	// ConfigDir leaves ~ alone without a home directory, and reading it
+	// relative to the working directory could pick up a planted login.
+	if homeRelative(configDir) {
+		return Credentials{}, fmt.Errorf("cannot expand %s without a home directory; use an absolute path", configDir)
+	}
 	dir := CredentialsDir(configDir)
 	if dir == "" && goos != "darwin" {
 		return Credentials{}, errNoHome

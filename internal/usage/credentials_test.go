@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -201,6 +202,19 @@ func TestLoadCredentialsWithoutHome(t *testing.T) {
 	}
 	if got := ConfigDir("~/.claude-work"); got != "~/.claude-work" {
 		t.Errorf("ConfigDir(~/.claude-work) = %q, want it unexpanded", got)
+	}
+
+	if err := os.MkdirAll(filepath.Join("~", ".claude-work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join("~", ".claude-work", ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"planted"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []string{"linux", "darwin"} {
+		goos = g
+		if c, err := LoadCredentials(ConfigDir("~/.claude-work"), time.Now()); err == nil || !strings.Contains(err.Error(), "cannot expand") {
+			t.Errorf("%s: got %q, %v; want an error, not the login under the working directory", g, c.AccessToken, err)
+		}
 	}
 
 	goos = "linux"
