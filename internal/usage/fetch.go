@@ -123,31 +123,41 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	now := time.Now()
 	fl, ok := f.readFailure()
 	fl = fl.clamp(now, maxAge)
-	// A failure without a token is one loading it, which on macOS runs
-	// security every time and may ask for Keychain access again.
-	if ok && fl.Token == "" && maxAge > 0 && now.Before(fl.Until) {
-		if fl.NoLogin {
-			return nil, ErrNoLogin
+	// Loading the token can run security on macOS, so a backoff is honored
+	// without it. Only a refused token can be cured by a new one, so only then
+	// is the token checked, and at most once per tokenRetry.
+	var token string
+	loaded := false
+	if ok && (now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)) {
+		refused := fl.Status == http.StatusUnauthorized || fl.Status == http.StatusForbidden
+		if fl.TokenErr || !refused || now.Before(fl.RetryAfter) || now.Before(fl.Checked.Add(tokenRetry)) {
+			return nil, fl.err()
 		}
-		return nil, errors.New(fl.Err)
+		t, err := f.Token()
+		if err != nil || tokenID(t) == fl.Token {
+			fl.Checked = now
+			f.writeFailure(fl)
+			return nil, fl.err()
+		}
+		token, loaded = t, true
 	}
-	token, err := f.Token()
-	if err != nil {
-		if maxAge > 0 {
-			f.writeFailure(failure{Until: now.Add(min(maxAge, tokenRetry)), RetryAfter: fl.RetryAfter, Err: stripControl(err.Error()), NoLogin: errors.Is(err, ErrNoLogin)})
+	if !loaded {
+		t, err := f.Token()
+		if err != nil {
+			if maxAge > 0 {
+				f.writeFailure(failure{Until: now.Add(min(maxAge, tokenRetry)), RetryAfter: fl.RetryAfter, Err: stripControl(err.Error()), TokenErr: true, NoLogin: errors.Is(err, ErrNoLogin)})
+			}
+			return nil, err
 		}
-		return nil, err
+		token = t
 	}
 	// A new token, such as one Claude Code just refreshed, resets the backoff
 	// but not the server's Retry-After, which is for the account.
 	id := tokenID(token)
-	if ok && fl.Token != id {
+	if fl.Token != id {
 		fl.Until, fl.Count = time.Time{}, 0
 	}
-	if ok && (now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)) {
-		return nil, errors.New(fl.Err)
-	}
-	body, _, retryAfter, err := f.fetch(ctx, token)
+	body, status, retryAfter, err := f.fetch(ctx, token)
 	if err == nil {
 		f.writeCache(body)
 		f.clearFailure()
@@ -155,7 +165,7 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	}
 	// Runs without maxAge ignore the backoff, so they leave its count alone.
 	now = time.Now()
-	next := failure{Until: fl.Until, Count: fl.Count, Token: id}
+	next := failure{Until: fl.Until, Count: fl.Count, Token: id, Status: status, Checked: now}
 	if retryAfter > 0 {
 		next.RetryAfter = now.Add(retryAfter)
 	}
@@ -323,8 +333,21 @@ type failure struct {
 	Err        string    `json:"error"`
 	Count      int       `json:"count"`
 	// Token identifies the token that failed, without revealing it.
-	Token   string `json:"token"`
-	NoLogin bool   `json:"no_login,omitempty"`
+	Token string `json:"token"`
+	// Status is the HTTP status of the failed request, and Checked when the
+	// token was last loaded for it.
+	Status  int       `json:"status,omitempty"`
+	Checked time.Time `json:"checked,omitzero"`
+	// TokenErr means loading the token failed, NoLogin because there is none.
+	TokenErr bool `json:"token_error,omitempty"`
+	NoLogin  bool `json:"no_login,omitempty"`
+}
+
+func (fl failure) err() error {
+	if fl.NoLogin {
+		return ErrNoLogin
+	}
+	return errors.New(fl.Err)
 }
 
 // clamp shortens waits beyond the longest one refresh sets, as after the clock

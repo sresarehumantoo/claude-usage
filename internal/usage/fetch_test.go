@@ -631,6 +631,12 @@ func TestGetNewTokenIgnoresFailure(t *testing.T) {
 	}
 
 	f.Token = func() (string, error) { return "sk-ant-oat01-refreshed", nil }
+	if _, err := f.Get(context.Background(), time.Minute); err == nil || calls.Load() != 1 {
+		t.Fatalf("err %v after %d calls; want the token checked only after tokenRetry", err, calls.Load())
+	}
+	fl, _ := f.readFailure()
+	fl.Checked = time.Now().Add(-tokenRetry)
+	f.writeFailure(fl)
 	snap, err := f.Get(context.Background(), time.Minute)
 	if err != nil || string(snap.Body) != okBody || calls.Load() != 2 {
 		t.Errorf("got %q, %v after %d calls; want a fetch with the new token", snap.Body, err, calls.Load())
@@ -736,5 +742,53 @@ func TestGetDropsVeryStaleCache(t *testing.T) {
 		if err == nil || snap.Stale != c.wantStale || (snap.Body != nil) != c.wantStale {
 			t.Errorf("cache %v old: got %q stale=%v, %v; want stale=%v", c.age, snap.Body, snap.Stale, err, c.wantStale)
 		}
+	}
+}
+
+// TestGetThrottlesTokenLoadsDuringBackoff stands in for ten tmux clients
+// redrawing for a while during an outage, without a usable cache.
+func TestGetThrottlesTokenLoadsDuringBackoff(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		status     int
+		retryAfter string
+	}{
+		{"503", http.StatusServiceUnavailable, ""},
+		{"429 with Retry-After", http.StatusTooManyRequests, "900"},
+		{"401", http.StatusUnauthorized, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+				if c.retryAfter != "" {
+					w.Header().Set("Retry-After", c.retryAfter)
+				}
+				http.Error(w, "no", c.status)
+			})
+			var loads atomic.Int32
+			f.Token = func() (string, error) { loads.Add(1); return "tok", nil }
+			for i := 0; i < 600; i++ {
+				f.Get(context.Background(), 5*time.Minute)
+			}
+			t.Logf("%d requests, %d token loads", calls.Load(), loads.Load())
+			if calls.Load() != 1 || loads.Load() != 1 {
+				t.Errorf("%d requests and %d token loads for 600 calls, want 1 and 1", calls.Load(), loads.Load())
+			}
+
+			// After tokenRetry, a refused token is loaded once more to see
+			// whether it changed; other failures are not affected by it.
+			fl, _ := f.readFailure()
+			fl.Checked = time.Now().Add(-tokenRetry)
+			f.writeFailure(fl)
+			for i := 0; i < 600; i++ {
+				f.Get(context.Background(), 5*time.Minute)
+			}
+			want := int32(1)
+			if c.status == http.StatusUnauthorized {
+				want = 2
+			}
+			if calls.Load() != 1 || loads.Load() != want {
+				t.Errorf("after tokenRetry: %d requests and %d token loads, want 1 and %d", calls.Load(), loads.Load(), want)
+			}
+		})
 	}
 }
