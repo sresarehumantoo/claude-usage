@@ -193,10 +193,10 @@ func runWithoutLogin(t *testing.T, creds string) {
 	}
 }
 
-// writeCache seeds the response cache. To keep run from calling the API, pass
-// a --max-age longer than age, or call writeFailure and pass any --max-age.
 const testToken = "sk-ant-oat01-test"
 
+// writeCache seeds the response cache. To keep run from calling the API, pass
+// a --max-age longer than age, or call writeFailure and pass any --max-age.
 func writeCache(t *testing.T, body string, age time.Duration) string {
 	t.Helper()
 	dir := t.TempDir()
