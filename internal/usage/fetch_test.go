@@ -662,3 +662,38 @@ func TestGetNewTokenKeepsRetryAfter(t *testing.T) {
 		t.Errorf("server called %d times, want 1", n)
 	}
 }
+
+func TestGetTreatsFutureCacheAsStale(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	if _, err := f.Get(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(f.CacheFile, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Get(context.Background(), 5*time.Minute); err != nil || calls.Load() != 2 {
+		t.Errorf("err %v after %d calls, want a fetch", err, calls.Load())
+	}
+}
+
+func TestFailureClamp(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	far := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name                 string
+		maxAge               time.Duration
+		until, retryAfter    time.Time
+		wantUntil, wantRetry time.Time
+	}{
+		{"in range", time.Minute, now.Add(30 * time.Minute), now.Add(time.Hour), now.Add(30 * time.Minute), now.Add(time.Hour)},
+		{"far future", time.Minute, far, far, now.Add(maxRetryAfter), now.Add(maxRetryAfter)},
+		{"long max age", 3 * time.Hour, far, far, now.Add(3 * time.Hour), now.Add(maxRetryAfter)},
+		{"zero", time.Minute, time.Time{}, time.Time{}, time.Time{}, time.Time{}},
+	} {
+		got := failure{Until: c.until, RetryAfter: c.retryAfter}.clamp(now, c.maxAge)
+		if !got.Until.Equal(c.wantUntil) || !got.RetryAfter.Equal(c.wantRetry) {
+			t.Errorf("%s: got until %v, retry %v; want %v, %v", c.name, got.Until, got.RetryAfter, c.wantUntil, c.wantRetry)
+		}
+	}
+}

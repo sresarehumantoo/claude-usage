@@ -84,7 +84,7 @@ func (e cleanError) Unwrap() error { return e.err }
 
 func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
 	cached, cachedAt, cacheErr := f.readCache()
-	if cacheErr == nil && maxAge > 0 && time.Since(cachedAt) < maxAge {
+	if cacheErr == nil && fresh(cachedAt, maxAge) {
 		return Snapshot{Body: cached, FetchedAt: cachedAt}, nil
 	}
 
@@ -93,7 +93,7 @@ func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 		defer unlock()
 		// Another process may have fetched while this one waited for the lock.
 		cached, cachedAt, cacheErr = f.readCache()
-		if cacheErr == nil && maxAge > 0 && time.Since(cachedAt) < maxAge {
+		if cacheErr == nil && fresh(cachedAt, maxAge) {
 			return Snapshot{Body: cached, FetchedAt: cachedAt}, nil
 		}
 		var body []byte
@@ -108,9 +108,16 @@ func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 	return Snapshot{}, err
 }
 
+// fresh treats a cache from the future as stale, since its age is unknown.
+func fresh(cachedAt time.Time, maxAge time.Duration) bool {
+	age := time.Since(cachedAt)
+	return age >= 0 && age < maxAge
+}
+
 func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, error) {
 	now := time.Now()
 	fl, ok := f.readFailure()
+	fl = fl.clamp(now, maxAge)
 	// A failure without a token is one loading it, which on macOS runs
 	// security every time and may ask for Keychain access again.
 	if ok && fl.Token == "" && maxAge > 0 && now.Before(fl.Until) {
@@ -310,6 +317,18 @@ type failure struct {
 	Count      int       `json:"count"`
 	// Token identifies the token that failed, without revealing it.
 	Token string `json:"token"`
+}
+
+// clamp shortens waits beyond the longest one refresh sets, as after the clock
+// was set back.
+func (fl failure) clamp(now time.Time, maxAge time.Duration) failure {
+	if limit := now.Add(max(maxAge, maxRetryAfter)); fl.Until.After(limit) {
+		fl.Until = limit
+	}
+	if limit := now.Add(maxRetryAfter); fl.RetryAfter.After(limit) {
+		fl.RetryAfter = limit
+	}
+	return fl
 }
 
 func tokenID(token string) string {
