@@ -32,6 +32,19 @@ func TestRunVersion(t *testing.T) {
 	}
 }
 
+func TestBuildVersion(t *testing.T) {
+	old := version
+	t.Cleanup(func() { version = old })
+	version = "1.2.3"
+	if got := buildVersion(); got != "1.2.3" {
+		t.Errorf("with ldflags: got %q, want 1.2.3", got)
+	}
+	version = ""
+	if got := buildVersion(); got != "dev" {
+		t.Errorf("without ldflags: got %q, want dev, as test binaries report (devel)", got)
+	}
+}
+
 func TestRunBadFlag(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"--nope"}, &out, &errOut); code != 2 {
