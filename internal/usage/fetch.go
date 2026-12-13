@@ -122,7 +122,7 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	if now := time.Now(); ok && (now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)) {
 		return nil, errors.New(fl.Err)
 	}
-	body, retryAfter, err := f.fetch(ctx, token)
+	body, status, retryAfter, err := f.fetch(ctx, token)
 	if err == nil {
 		f.writeCache(body)
 		f.clearFailure()
@@ -136,8 +136,14 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	}
 	retryAt := next.RetryAfter
 	if maxAge > 0 {
-		next.Count++
-		next.Until = now.Add(max(backoff(maxAge, next.Count), retryAfter))
+		// A refused token is retried every maxAge without growing the wait,
+		// so that the refusal clears soon if it was the server's mistake.
+		wait := maxAge
+		if status != http.StatusUnauthorized && status != http.StatusForbidden {
+			next.Count++
+			wait = backoff(maxAge, next.Count)
+		}
+		next.Until = now.Add(max(wait, retryAfter))
 		retryAt = next.Until
 	}
 	if retryAt.After(now) {
@@ -219,10 +225,11 @@ func (f *Fetcher) lock(ctx context.Context) (func(), error) {
 	}
 }
 
-func (f *Fetcher) fetch(ctx context.Context, token string) (body []byte, retryAfter time.Duration, err error) {
+// fetch returns status 0 when no response arrived.
+func (f *Fetcher) fetch(ctx context.Context, token string) (body []byte, status int, retryAfter time.Duration, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("anthropic-beta", "oauth-2025-04-20")
@@ -233,20 +240,20 @@ func (f *Fetcher) fetch(ctx context.Context, token string) (body []byte, retryAf
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	defer resp.Body.Close()
 	body, err = io.ReadAll(io.LimitReader(resp.Body, maxBody))
 	if err != nil {
-		return nil, 0, err
+		return nil, resp.StatusCode, 0, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), f.statusError(resp)
+		return nil, resp.StatusCode, parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()), f.statusError(resp)
 	}
 	if _, err := Parse(body); err != nil {
-		return nil, 0, fmt.Errorf("unexpected usage API response: %w", err)
+		return nil, resp.StatusCode, 0, fmt.Errorf("unexpected usage API response: %w", err)
 	}
-	return body, 0, nil
+	return body, resp.StatusCode, 0, nil
 }
 
 func (f *Fetcher) statusError(resp *http.Response) error {
