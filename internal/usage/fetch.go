@@ -20,10 +20,13 @@ const DefaultURL = "https://api.anthropic.com/api/oauth/usage"
 
 const maxBody = 1 << 20
 
+var errNoCacheDir = errors.New("no user cache directory")
+
 type Fetcher struct {
 	URL    string
 	Client *http.Client
-	// CacheFile holds the last response; empty disables caching.
+	// CacheFile holds the last response; empty disables caching, and with it
+	// every fetch with a max age.
 	CacheFile string
 	// Token supplies the access token, and is only called on a cache miss.
 	Token func() (string, error)
@@ -58,6 +61,7 @@ func CacheFile(key string) string {
 }
 
 // Get returns the usage body, from the cache when it is younger than maxAge.
+// With maxAge set it needs a usable cache, and fails without one.
 // When a fetch fails but a cache exists, it returns the stale snapshot along
 // with the fetch error, unless the error is ErrNoLogin or the cache is older
 // than maxStale. A failed request is not retried before the time the
@@ -71,6 +75,15 @@ func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 		if g.root, cacheErr = openCache(filepath.Dir(f.CacheFile)); cacheErr == nil {
 			defer g.root.Close()
 		}
+	}
+	// The cache is what throttles runs with a max age, such as every tmux
+	// client on every redraw, so without it they don't call the API at all.
+	if g.root == nil && maxAge > 0 {
+		reason := cacheErr
+		if reason == nil {
+			reason = errNoCacheDir
+		}
+		return Snapshot{CacheErr: cacheErr}, cleanError{fmt.Errorf("not calling the usage API without a cache to throttle it: %w", reason)}
 	}
 	snap, err := g.get(ctx, maxAge)
 	snap.CacheErr = cacheErr

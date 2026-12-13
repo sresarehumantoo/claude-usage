@@ -103,6 +103,23 @@ func TestRunTmuxMaxAgeFloor(t *testing.T) {
 	}
 }
 
+func TestRunWithoutCacheDirDoesNotFetchWithMaxAge(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
+	for _, v := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
+		t.Setenv(v, "")
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--tmux"}, &out, &errOut); code != 0 || out.Len() != 0 {
+		t.Errorf("--tmux: exit %d, stdout %q", code, out.String())
+	}
+	out.Reset()
+	errOut.Reset()
+	code := run([]string{"--max-age", "1m"}, &out, &errOut)
+	if msg := errOut.String(); code != 1 || strings.Count(msg, "claude-usage:") != 1 || !strings.Contains(msg, "without a cache") || strings.Contains(msg, "proxyconnect") {
+		t.Errorf("--max-age 1m: exit %d, stderr %q; want 1, one error and no request", code, msg)
+	}
+}
+
 func TestRunScopedFlag(t *testing.T) {
 	for _, v := range []string{"off", "warn", "always"} {
 		var out, errOut bytes.Buffer

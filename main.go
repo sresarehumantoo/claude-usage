@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -115,7 +116,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	snap, err := f.Get(ctx, *maxAge)
-	if snap.CacheErr != nil && !*tmux {
+	if snap.CacheErr != nil && !*tmux && !errors.Is(err, snap.CacheErr) {
 		fmt.Fprintln(stderr, "claude-usage: not using the cache:", snap.CacheErr)
 	}
 	if snap.Body == nil {

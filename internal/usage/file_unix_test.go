@@ -61,27 +61,31 @@ func TestGetRefusesFIFO(t *testing.T) {
 }
 
 func TestGetRefusesSharedCacheDir(t *testing.T) {
-	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Retry-After", "900")
+		http.Error(w, "slow down", http.StatusTooManyRequests)
+	})
 	dir := filepath.Dir(f.CacheFile)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(dir, 0o777); err != nil {
+	if err := os.Chmod(dir, 0o770); err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 2; i++ {
-		snap, err := f.Get(context.Background(), time.Minute)
-		if err != nil || string(snap.Body) != okBody {
-			t.Fatalf("got %q, %v", snap.Body, err)
-		}
-		if snap.CacheErr == nil || !strings.Contains(snap.CacheErr.Error(), "writable by other users") {
-			t.Errorf("CacheErr = %v", snap.CacheErr)
+	for i := 0; i < 600; i++ {
+		snap, err := f.Get(context.Background(), 5*time.Minute)
+		if snap.Body != nil || err == nil || !errors.Is(err, snap.CacheErr) || !strings.Contains(err.Error(), "writable by other users") {
+			t.Fatalf("got %q, %v, CacheErr %v; want no fetch and the reason", snap.Body, err, snap.CacheErr)
 		}
 	}
-	if n := calls.Load(); n != 2 {
-		t.Errorf("server called %d times, want 2 without a cache", n)
+	if n := calls.Load(); n != 0 {
+		t.Errorf("server called %d times with max age, want 0 without a cache", n)
 	}
-	if _, err := os.Stat(f.CacheFile); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("cache written to a shared directory: %v", err)
+	snap, err := f.Get(context.Background(), 0)
+	if n := calls.Load(); n != 1 || snap.CacheErr == nil || err == nil {
+		t.Errorf("without max age: %d calls, CacheErr %v, err %v; want a fetch", n, snap.CacheErr, err)
+	}
+	if _, err := os.Stat(f.CacheFile + ".failed"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("failure written to a shared directory: %v", err)
 	}
 }

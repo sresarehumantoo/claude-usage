@@ -475,12 +475,16 @@ func TestCacheFileWithoutCacheDir(t *testing.T) {
 }
 
 func TestGetRefusesSymlinkedCacheDir(t *testing.T) {
-	f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
 	target := t.TempDir()
 	if err := os.Symlink(target, filepath.Dir(f.CacheFile)); err != nil {
 		t.Skip("cannot create symlinks:", err)
 	}
 	snap, err := f.Get(context.Background(), time.Minute)
+	if err == nil || snap.Body != nil || snap.CacheErr == nil || calls.Load() != 0 {
+		t.Fatalf("got %q, %v, CacheErr %v after %d calls; want no fetch with max age", snap.Body, err, snap.CacheErr, calls.Load())
+	}
+	snap, err = f.Get(context.Background(), 0)
 	if err != nil || string(snap.Body) != okBody || snap.CacheErr == nil {
 		t.Fatalf("got %q, %v, CacheErr %v; want a fetch without the cache", snap.Body, err, snap.CacheErr)
 	}
@@ -828,6 +832,17 @@ func TestGetThrottlesTokenLoadsDuringBackoff(t *testing.T) {
 				t.Errorf("after tokenRetry: %d requests and %d token loads, want 1 and %d", calls.Load(), loads.Load(), want)
 			}
 		})
+	}
+}
+
+func TestGetWithoutCacheFile(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	f.CacheFile = ""
+	if _, err := f.Get(context.Background(), time.Minute); !errors.Is(err, errNoCacheDir) || calls.Load() != 0 {
+		t.Errorf("err %v after %d calls; want errNoCacheDir and no fetch", err, calls.Load())
+	}
+	if snap, err := f.Get(context.Background(), 0); err != nil || string(snap.Body) != okBody {
+		t.Errorf("without max age: got %q, %v", snap.Body, err)
 	}
 }
 
