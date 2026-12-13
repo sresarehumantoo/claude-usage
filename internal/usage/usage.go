@@ -96,7 +96,7 @@ func parseLimit(raw json.RawMessage) (Limit, bool) {
 		IsActive:       flag(m["is_active"]),
 	}
 	p := number(m["percent"])
-	if l.Kind == "" || p == nil && l.PercentPrecise == nil {
+	if l.Kind == "" || p == nil && l.PercentPrecise == nil && (!absent(m["percent"]) || !absent(m["percent_precise"])) {
 		return Limit{}, false
 	}
 	if p != nil {
@@ -111,13 +111,18 @@ func parseLimit(raw json.RawMessage) (Limit, bool) {
 	return l, true
 }
 
+// absent treats a missing or null value as 0%, as the API sends before any usage.
+func absent(raw json.RawMessage) bool {
+	return len(raw) == 0 || string(raw) == "null"
+}
+
 func parseWindow(raw json.RawMessage) *Window {
 	var m map[string]json.RawMessage
-	if json.Unmarshal(raw, &m) != nil {
+	if json.Unmarshal(raw, &m) != nil || m == nil {
 		return nil
 	}
 	u, p := number(m["utilization"]), number(m["utilization_precise"])
-	if u == nil && p == nil {
+	if u == nil && p == nil && (!absent(m["utilization"]) || !absent(m["utilization_precise"])) {
 		return nil
 	}
 	w := &Window{UtilizationPrecise: p, ResetsAt: timestamp(m["resets_at"])}
