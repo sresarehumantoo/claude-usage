@@ -57,8 +57,19 @@ binary() {
     fi
 }
 
+# "tmux master" has no version number and is assumed to be new enough.
+tmux_too_old() {
+    local re='([0-9]+)\.([0-9]+)'
+    [[ "$(tmux -V)" =~ $re ]] || return 1
+    ((BASH_REMATCH[1] < 3 || (BASH_REMATCH[1] == 3 && BASH_REMATCH[2] < 1)))
+}
+
 main() {
     local bin match cmd scoped segment opt value new before config_dir
+    if tmux_too_old; then
+        tmux display-message "claude-usage: needs tmux 3.1 or newer"
+        return
+    fi
     bin=$(binary)
     if [[ -z "$bin" ]]; then
         tmux display-message "claude-usage: binary not found; run 'make install' in the plugin dir or set @claude-usage-bin"
