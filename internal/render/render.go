@@ -26,6 +26,15 @@ type TmuxColors struct {
 	Dim    string
 }
 
+// Scoped selects which per-model weekly limits Tmux shows.
+type Scoped string
+
+const (
+	ScopedOff    Scoped = "off"
+	ScopedWarn   Scoped = "warn"
+	ScopedAlways Scoped = "always"
+)
+
 func Label(l usage.Limit) string {
 	switch l.Kind {
 	case usage.KindSession:
@@ -58,19 +67,27 @@ func Remaining(d time.Duration) string {
 	return fmt.Sprintf("%dm", mins)
 }
 
-func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, stale bool, now time.Time) string {
+func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool, now time.Time) string {
 	var parts []string
 	for _, l := range u.AllLimits() {
+		p := l.Value()
 		var s string
 		switch l.Kind {
 		case usage.KindSession:
 			s = "5h"
 		case usage.KindWeeklyAll:
 			s = "wk"
+		case usage.KindWeeklyScoped:
+			if scoped != ScopedAlways && (scoped != ScopedWarn || th.Level(p) == 0) {
+				continue
+			}
+			s = strings.ToLower(l.ScopeName())
+			if s == "" {
+				s = "scoped"
+			}
 		default:
 			continue
 		}
-		p := l.Value()
 		s = fmt.Sprintf("#[fg=%s]%s #[fg=%s]%.0f%%", c.Dim, s, c.Levels[th.Level(p)], p)
 		if l.Kind == usage.KindSession && l.ResetsAt != nil {
 			s += fmt.Sprintf(" #[fg=%s]%s", c.Dim, Remaining(l.ResetsAt.Sub(now)))

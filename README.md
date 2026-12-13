@@ -34,6 +34,7 @@ claude-usage --tmux    # the status-bar line
 | `--max-age` | `0`, or `5m` with `--tmux` | reuse a cached response younger than this |
 | `--warn` / `--crit` | `50` / `80` | percent at which a limit turns yellow / red |
 | `--ok-color`, `--warn-color`, `--crit-color`, `--dim-color` | `green`, `yellow`, `red`, `colour244` | tmux colors for `--tmux` |
+| `--scoped` | `off` | per-model weekly limits in `--tmux`: `off`, `warn` (only from `--warn`) or `always` |
 | `--version` | | print the version |
 
 Color in the terminal follows `NO_COLOR` and is off when output is not a terminal.

@@ -23,6 +23,22 @@ func TestRunBadFlag(t *testing.T) {
 	}
 }
 
+func TestRunScopedFlag(t *testing.T) {
+	for _, v := range []string{"off", "warn", "always"} {
+		var out, errOut bytes.Buffer
+		if code := run([]string{"--scoped", v, "--version"}, &out, &errOut); code != 0 {
+			t.Errorf("--scoped %s: exit %d: %s", v, code, errOut.String())
+		}
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--scoped", "sometimes", "--version"}, &out, &errOut); code != 2 {
+		t.Errorf("exit %d, want 2", code)
+	}
+	if !strings.Contains(errOut.String(), `invalid value "sometimes" for flag -scoped: want off, warn or always`) {
+		t.Errorf("stderr %q", errOut.String())
+	}
+}
+
 func TestRunTmuxWithoutLoginPrintsNothing(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())

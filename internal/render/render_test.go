@@ -56,7 +56,7 @@ func TestLevel(t *testing.T) {
 
 func TestTmux(t *testing.T) {
 	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
-	got := Tmux(parse(t, sample), Thresholds{50, 80}, c, false, now)
+	got := Tmux(parse(t, sample), Thresholds{50, 80}, c, ScopedOff, false, now)
 	want := "#[fg=d]5h #[fg=g]27% #[fg=d]4h10m #[fg=d]· #[fg=d]wk #[fg=g]4%"
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
@@ -66,7 +66,7 @@ func TestTmux(t *testing.T) {
 func TestTmuxStaleAndColors(t *testing.T) {
 	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
 	u := parse(t, `{"limits":[{"kind":"session","percent":85},{"kind":"weekly_all","percent":60}]}`)
-	got := Tmux(u, Thresholds{50, 80}, c, true, now)
+	got := Tmux(u, Thresholds{50, 80}, c, ScopedOff, true, now)
 	want := "#[fg=d]5h #[fg=r]85% #[fg=d]· #[fg=d]wk #[fg=y]60% #[fg=d]?"
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
@@ -75,8 +75,55 @@ func TestTmuxStaleAndColors(t *testing.T) {
 
 func TestTmuxEmpty(t *testing.T) {
 	u := parse(t, `{"limits":[{"kind":"weekly_scoped","percent":10}]}`)
-	if got := Tmux(u, Thresholds{50, 80}, TmuxColors{}, false, now); got != "" {
+	if got := Tmux(u, Thresholds{50, 80}, TmuxColors{}, ScopedOff, false, now); got != "" {
 		t.Errorf("got %q, want empty", got)
+	}
+}
+
+func TestTmuxScoped(t *testing.T) {
+	const (
+		wk    = `{"kind":"weekly_all","percent":4}`
+		reset = `,"resets_at":"2026-12-15T17:00:00Z"`
+	)
+	scopedLimit := func(name, percent, extra string) string {
+		return `{"kind":"weekly_scoped","percent":` + percent + extra + `,"scope":{"model":{"display_name":"` + name + `"}}}`
+	}
+	body := func(limits ...string) string {
+		return `{"limits":[` + strings.Join(limits, ",") + `]}`
+	}
+	tests := []struct {
+		name   string
+		body   string
+		scoped Scoped
+		want   string
+	}{
+		{"off hides critical", body(wk, scopedLimit("Fable", "90", reset)), ScopedOff, "#[fg=d]wk #[fg=g]4%"},
+		{"always shows low without reset", body(wk, scopedLimit("Fable", "12", reset)), ScopedAlways,
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=g]12%"},
+		{"warn hides below threshold", body(wk, scopedLimit("Fable", "49", `,"percent_precise":49.9`+reset)), ScopedWarn,
+			"#[fg=d]wk #[fg=g]4%"},
+		{"warn shows at threshold", body(wk, scopedLimit("Fable", "50", reset)), ScopedWarn,
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=y]50%"},
+		{"warn shows critical", body(wk, scopedLimit("Opus", "85", reset)), ScopedWarn,
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]opus #[fg=r]85%"},
+		{"always without scoped limits", body(wk), ScopedAlways, "#[fg=d]wk #[fg=g]4%"},
+		{"warn without scoped limits", body(wk), ScopedWarn, "#[fg=d]wk #[fg=g]4%"},
+		{"always multiple", body(wk, scopedLimit("Opus", "30", reset), scopedLimit("Fable", "85", reset)), ScopedAlways,
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]opus #[fg=g]30% #[fg=d]· #[fg=d]fable #[fg=r]85%"},
+		{"warn multiple", body(wk, scopedLimit("Opus", "30", reset), scopedLimit("Fable", "85", reset)), ScopedWarn,
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=r]85%"},
+		{"no reset time or name", body(wk, `{"kind":"weekly_scoped","percent":7}`), ScopedAlways,
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]scoped #[fg=g]7%"},
+		{"scoped only", body(scopedLimit("Fable", "60", "")), ScopedWarn, "#[fg=d]fable #[fg=y]60%"},
+	}
+	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := Tmux(parse(t, tt.body), Thresholds{50, 80}, c, tt.scoped, false, now)
+			if got != tt.want {
+				t.Errorf("got  %q\nwant %q", got, tt.want)
+			}
+		})
 	}
 }
 
