@@ -547,7 +547,7 @@ func TestGetRefusesSymlinkedCacheDir(t *testing.T) {
 func TestGetDoesNotFollowSymlinks(t *testing.T) {
 	for _, c := range []struct{ name, suffix, content string }{
 		{"cache", "", `{"limits":[{"kind":"session","percent":99}]}`},
-		{"failure marker", ".failed", `{"until":"2999-01-01T00:00:00Z","error":"planted","count":1}`},
+		{"failure marker", ".failed", fmt.Sprintf(`{"until":%q,"error":"planted","count":1}`, time.Now().Add(30*time.Minute).Format(time.RFC3339))},
 		{"lock", ".lock", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -783,24 +783,44 @@ func TestFreshAllowsClockSkew(t *testing.T) {
 	}
 }
 
-func TestFailureClamp(t *testing.T) {
+func TestFailureDropFuture(t *testing.T) {
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
-	far := time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)
+	never := time.Time{}
 	for _, c := range []struct {
-		name                 string
-		maxAge               time.Duration
-		until, retryAfter    time.Time
-		wantUntil, wantRetry time.Time
+		name     string
+		maxAge   time.Duration
+		in, want failure
 	}{
-		{"in range", time.Minute, now.Add(30 * time.Minute), now.Add(time.Hour), now.Add(30 * time.Minute), now.Add(time.Hour)},
-		{"far future", time.Minute, far, far, now.Add(maxRetryAfter), now.Add(maxRetryAfter)},
-		{"long max age", 3 * time.Hour, far, far, now.Add(3 * time.Hour), now.Add(maxRetryAfter)},
-		{"zero", time.Minute, time.Time{}, time.Time{}, time.Time{}, time.Time{}},
+		{"in range", time.Minute, failure{Until: now.Add(time.Hour), RetryAfter: now.Add(time.Hour), Checked: now}, failure{Until: now.Add(time.Hour), RetryAfter: now.Add(time.Hour), Checked: now}},
+		{"set back a little", time.Minute, failure{RetryAfter: now.Add(time.Hour + 100*time.Millisecond), Checked: now.Add(100 * time.Millisecond)}, failure{RetryAfter: now.Add(time.Hour + 100*time.Millisecond), Checked: now.Add(100 * time.Millisecond)}},
+		{"set back hours", time.Minute, failure{Until: now.Add(2 * time.Hour), RetryAfter: now.Add(2 * time.Hour), Checked: now.Add(2 * time.Hour), Count: 3}, failure{Until: never, RetryAfter: never, Checked: never, Count: 3}},
+		{"long max age", 3 * time.Hour, failure{Until: now.Add(3 * time.Hour), RetryAfter: now.Add(3 * time.Hour)}, failure{Until: now.Add(3 * time.Hour), RetryAfter: never}},
 	} {
-		got := failure{Until: c.until, RetryAfter: c.retryAfter}.clamp(now, c.maxAge)
-		if !got.Until.Equal(c.wantUntil) || !got.RetryAfter.Equal(c.wantRetry) {
-			t.Errorf("%s: got until %v, retry %v; want %v, %v", c.name, got.Until, got.RetryAfter, c.wantUntil, c.wantRetry)
+		if got := c.in.dropFuture(now, c.maxAge); got != c.want {
+			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
 		}
+	}
+}
+
+func TestGetFetchesAfterClockIsSetBack(t *testing.T) {
+	ahead := time.Now().Add(5 * time.Hour)
+	for _, c := range []struct {
+		name   string
+		maxAge time.Duration
+		fl     failure
+	}{
+		{"backoff", time.Minute, failure{Until: ahead, Status: http.StatusServiceUnavailable, Token: tokenID("tok"), Checked: ahead}},
+		{"Retry-After", 0, failure{RetryAfter: ahead, Status: http.StatusTooManyRequests, Token: tokenID("tok"), Checked: ahead}},
+		{"new token", time.Minute, failure{Until: time.Now().Add(30 * time.Minute), Status: http.StatusUnauthorized, Token: tokenID("old"), Checked: time.Now().Add(25 * time.Minute)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+			rooted(t, f).writeFailure(c.fl)
+			snap, err := f.Get(context.Background(), c.maxAge)
+			if err != nil || string(snap.Body) != okBody || calls.Load() != 1 {
+				t.Errorf("got %q, %v after %d calls; want a fetch", snap.Body, err, calls.Load())
+			}
+		})
 	}
 }
 

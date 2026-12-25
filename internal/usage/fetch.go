@@ -170,7 +170,7 @@ func (f *Fetcher) Cached(maxAge time.Duration) (Snapshot, error) {
 func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, error) {
 	now := time.Now()
 	fl, ok := f.readFailure()
-	fl = fl.clamp(now, maxAge)
+	fl = fl.dropFuture(now, maxAge)
 	var token string
 	loaded := false
 	if ok && fl.backingOff(now, maxAge) {
@@ -462,14 +462,18 @@ func (fl failure) err() error {
 	return errors.New(fl.Err)
 }
 
-// clamp shortens waits beyond the longest one refresh sets, as after the clock
-// was set back.
-func (fl failure) clamp(now time.Time, maxAge time.Duration) failure {
-	if limit := now.Add(max(maxAge, maxRetryAfter)); fl.Until.After(limit) {
-		fl.Until = limit
+// dropFuture clears times further ahead than refresh sets them, which were
+// recorded before the clock was set back.
+func (fl failure) dropFuture(now time.Time, maxAge time.Duration) failure {
+	now = now.Add(clockSkew)
+	if fl.Until.After(now.Add(max(maxAge, maxRetryAfter))) {
+		fl.Until = time.Time{}
 	}
-	if limit := now.Add(maxRetryAfter); fl.RetryAfter.After(limit) {
-		fl.RetryAfter = limit
+	if fl.RetryAfter.After(now.Add(maxRetryAfter)) {
+		fl.RetryAfter = time.Time{}
+	}
+	if fl.Checked.After(now) {
+		fl.Checked = time.Time{}
 	}
 	return fl
 }

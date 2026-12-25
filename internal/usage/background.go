@@ -47,7 +47,7 @@ func (f *Fetcher) ClaimRefresh(maxAge time.Duration) bool {
 	}
 	now := time.Now()
 	if fl, ok := g.readFailure(); ok {
-		if fl = fl.clamp(now, maxAge); fl.backingOff(now, maxAge) && fl.waiting(now) {
+		if fl = fl.dropFuture(now, maxAge); fl.backingOff(now, maxAge) && fl.waiting(now) {
 			return false
 		}
 	}
