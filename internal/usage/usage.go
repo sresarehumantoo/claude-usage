@@ -29,7 +29,6 @@ type Limit struct {
 	Percent        float64    `json:"percent"`
 	PercentPrecise *float64   `json:"percent_precise"`
 	ResetsAt       *time.Time `json:"resets_at"`
-	IsActive       bool       `json:"is_active"`
 	Scope          *struct {
 		Model *struct {
 			DisplayName string `json:"display_name"`
@@ -103,7 +102,6 @@ func parseLimit(raw json.RawMessage) (Limit, bool) {
 		Kind:           clean(text(m["kind"])),
 		PercentPrecise: percentage(m["percent_precise"]),
 		ResetsAt:       timestamp(m["resets_at"]),
-		IsActive:       flag(m["is_active"]),
 	}
 	p := percentage(m["percent"])
 	if l.Kind == "" || p == nil && l.PercentPrecise == nil && (!absent(m["percent"]) || !absent(m["percent_precise"])) {

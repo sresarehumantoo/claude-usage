@@ -150,8 +150,6 @@ func TestParseToleratesBadFields(t *testing.T) {
 			[]lim{{"weekly_all", 4, false, ""}}},
 		{"non-object entries", `{"limits":[null,"x",7,[],` + good + `]}`,
 			[]lim{{"weekly_all", 4, false, ""}}},
-		{"string is_active", `{"limits":[{"kind":"session","percent":5,"is_active":"yes"},` + good + `]}`,
-			[]lim{{"session", 5, false, ""}, {"weekly_all", 4, false, ""}}},
 		{"string scope", `{"limits":[{"kind":"weekly_scoped","percent":5,"scope":"x"},` + good + `]}`,
 			[]lim{{"weekly_scoped", 5, false, ""}, {"weekly_all", 4, false, ""}}},
 		{"numeric display_name", `{"limits":[{"kind":"weekly_scoped","percent":5,"scope":{"model":{"display_name":5}}},` + good + `]}`,
