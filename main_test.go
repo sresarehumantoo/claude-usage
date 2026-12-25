@@ -22,6 +22,9 @@ func TestMain(m *testing.M) {
 	os.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	os.Unsetenv("NO_PROXY")
 	os.Unsetenv("no_proxy")
+	if os.Getenv("CU_TEST_MAIN") != "" {
+		main()
+	}
 	startRefresh = func([]string) error { return errors.New("tests must stub startRefresh") }
 	os.Exit(m.Run())
 }
@@ -291,6 +294,28 @@ func TestRunJSONWarnsWhenStale(t *testing.T) {
 	for _, s := range []string{"cached data from", "(2h00m ago)", "429 Too Many Requests"} {
 		if !strings.Contains(errOut.String(), s) {
 			t.Errorf("stderr %q lacks %q", errOut.String(), s)
+		}
+	}
+}
+
+func TestRunNoStale(t *testing.T) {
+	const body = `{"limits":[{"kind":"session","percent":5}]}`
+	path := writeCache(t, body, 2*time.Hour)
+	writeFailure(t, path, "usage API returned 429 Too Many Requests")
+	for _, args := range [][]string{{"--no-stale", "--max-age", "1m"}, {"--no-stale", "--json", "--max-age", "1m"}} {
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != 1 || out.Len() != 0 || errOut.String() != "claude-usage: usage API returned 429 Too Many Requests\n" {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q, want 1 and only the fetch error", args, code, out.String(), errOut.String())
+		}
+	}
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--no-stale", "--json", "--max-age", "3h"}, &out, &errOut); code != 0 || out.String() != body+"\n" {
+		t.Errorf("within --max-age: exit %d, stdout %q, want 0 and the cached body", code, out.String())
+	}
+	for _, mode := range []string{"--tmux", "--line", "--statusline"} {
+		var out, errOut bytes.Buffer
+		if code := run([]string{"--no-stale", mode}, &out, &errOut); code != 2 || out.Len() != 0 {
+			t.Errorf("%s: exit %d, stdout %q, want 2 and nothing", mode, code, out.String())
 		}
 	}
 }

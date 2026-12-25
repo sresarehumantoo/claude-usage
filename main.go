@@ -58,8 +58,8 @@ Exit status:
   0  usage shown, possibly from the cache after a failed fetch (the error
      goes to stderr); with --tmux, --line or --statusline, also when there
      is nothing to show
-  1  nothing to show: no login, the fetch failed with nothing cached, or
-     the response could not be read
+  1  nothing to show: no login, the fetch failed with nothing cached or
+     with --no-stale, or the response could not be read
   2  invalid flags
 `
 
@@ -95,6 +95,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	configDir := fs.String("config-dir", "", "Claude Code config directory of the account to show (default $CLAUDE_CONFIG_DIR or ~/.claude)")
 	sourceCmd := fs.String("source-command", "", "shell `command` that prints the usage JSON, as from --json, to use instead of the API")
 	pane := fs.String("pane", "", "with --tmux and --source-command: use the command only while tmux pane `id` has @claude-usage-source set, with its value as $1")
+	noStale := fs.Bool("no-stale", false, "fail instead of showing cached data when a fetch fails; not with --tmux, --line or --statusline")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: claude-usage [flags]\n\nShow Claude subscription usage: the 5h session and weekly limits.\n\nFlags:\n")
@@ -114,6 +115,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if *pane != "" && (!*tmux || *sourceCmd == "") {
 		fmt.Fprintln(stderr, "--pane needs --tmux and --source-command")
+		fs.Usage()
+		return 2
+	}
+	if *noStale && (*tmux || *line || *statusline) {
+		fmt.Fprintln(stderr, "--no-stale does not go with --tmux, --line or --statusline")
 		fs.Usage()
 		return 2
 	}
@@ -178,7 +184,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if snap.CacheErr != nil && !*tmux && !errors.Is(err, snap.CacheErr) {
 		fmt.Fprintln(stderr, "claude-usage: not using the cache:", snap.CacheErr)
 	}
-	if snap.Body == nil {
+	if snap.Body == nil || snap.Stale && *noStale {
 		// An empty segment keeps the status line clean for API-key logins;
 		// running claude-usage in a terminal shows why.
 		if *tmux {
