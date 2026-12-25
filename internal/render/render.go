@@ -101,8 +101,9 @@ type part struct {
 	reset   string
 }
 
-// parts returns the limits Tmux and Line show: the session with its reset
-// time, the weekly limit, and the per-model limits scoped asks for.
+// parts returns the limits Tmux and Line show: the session, the weekly limit,
+// and the per-model limits scoped asks for. The session always has its reset
+// time, the others once they are critical.
 func parts(u *usage.Usage, th Thresholds, scoped Scoped, now time.Time) []part {
 	var out []part
 	for _, l := range u.AllLimits() {
@@ -110,9 +111,6 @@ func parts(u *usage.Usage, th Thresholds, scoped Scoped, now time.Time) []part {
 		switch l.Kind {
 		case usage.KindSession:
 			p.label = "5h"
-			if l.ResetsAt != nil {
-				p.reset = Remaining(l.ResetsAt.Sub(now))
-			}
 		case usage.KindWeeklyAll:
 			p.label = "wk"
 		case usage.KindWeeklyScoped:
@@ -126,8 +124,8 @@ func parts(u *usage.Usage, th Thresholds, scoped Scoped, now time.Time) []part {
 		default:
 			continue
 		}
-		if p.expired {
-			p.reset = ""
+		if l.ResetsAt != nil && !p.expired && (l.Kind == usage.KindSession || th.Level(p.value) == 2) {
+			p.reset = Remaining(l.ResetsAt.Sub(now))
 		}
 		out = append(out, p)
 	}
@@ -187,7 +185,7 @@ func paint(color bool, code, s string) string {
 }
 
 // Line is Tmux as plain text, or with ANSI colors. With cols > 0 it leaves
-// out the session reset time, then limits from the end, until the line fits.
+// out the reset times, then limits from the end, until the line fits.
 func Line(u *usage.Usage, th Thresholds, scoped Scoped, stale, color bool, cols int, now time.Time) string {
 	ps := parts(u, th, scoped, now)
 	format := func(color bool) string {

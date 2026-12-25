@@ -495,7 +495,7 @@ func statusLineJSON(rateLimits bool) string {
     "five_hour": {"used_percentage": 23.5, "resets_at": %d},
     "seven_day": {"used_percentage": 41.2, "resets_at": %d},
     "spend_limit": {"used_percentage": 62.8, "resets_at": %d, "used_usd": 314.12, "limit_usd": 500, "period": "monthly"}
-  }`, now+4*3600+10*60+10, now+6*86400, now+20*86400)
+  }`, now+4*3600+10*60+10, now+6*86400-1800, now+20*86400)
 	}
 	return `{
   "cwd": "/current/working/directory",
@@ -525,6 +525,7 @@ func TestRunStatusLine(t *testing.T) {
 		{"rate limits without a cache", statusLineJSON(true), "", nil, "5h 23% 4h10m · wk 41%\n"},
 		{"rate limits replace the cache", statusLineJSON(true), lineCache, nil, "5h 23% 4h10m · wk 41%\n"},
 		{"scoped from the cache", statusLineJSON(true), lineCache, []string{"--scoped", "warn"}, "5h 23% 4h10m · wk 41% · fable 62%\n"},
+		{"critical weekly limit", statusLineJSON(true), "", []string{"--crit", "41"}, "5h 23% 4h10m · wk 41% 5d23h\n"},
 		{"no rate limits", statusLineJSON(false), lineCache, nil, "5h 5% · wk 2%\n"},
 		{"only seven_day", `{"rate_limits":{"seven_day":{"used_percentage":41.2}}}`, lineCache, nil, "5h 5% · wk 41%\n"},
 		{"null window", `{"rate_limits":{"five_hour":null,"seven_day":{"used_percentage":null}}}`, lineCache, nil, "5h 5% · wk 2%\n"},

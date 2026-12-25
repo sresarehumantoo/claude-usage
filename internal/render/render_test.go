@@ -120,20 +120,20 @@ func TestTmuxScoped(t *testing.T) {
 		want   string
 	}{
 		{"off hides critical", body(wk, scopedLimit("Fable", "90", reset)), ScopedOff, "#[fg=d]wk #[fg=g]4%"},
-		{"always shows low, never a reset time", body(wk, scopedLimit("Fable", "12", reset)), ScopedAlways,
+		{"always shows low without a reset time", body(wk, scopedLimit("Fable", "12", reset)), ScopedAlways,
 			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=g]12%"},
 		{"warn hides below threshold", body(wk, scopedLimit("Fable", "49", `,"percent_precise":49.9`+reset)), ScopedWarn,
 			"#[fg=d]wk #[fg=g]4%"},
 		{"warn shows at threshold", body(wk, scopedLimit("Fable", "50", reset)), ScopedWarn,
 			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=y]50%"},
 		{"warn shows critical", body(wk, scopedLimit("Opus", "85", reset)), ScopedWarn,
-			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]opus #[fg=r]85%"},
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]opus #[fg=r]85% #[fg=d]6d23h"},
 		{"always without scoped limits", body(wk), ScopedAlways, "#[fg=d]wk #[fg=g]4%"},
 		{"warn without scoped limits", body(wk), ScopedWarn, "#[fg=d]wk #[fg=g]4%"},
 		{"always multiple", body(wk, scopedLimit("Opus", "30", reset), scopedLimit("Fable", "85", reset)), ScopedAlways,
-			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]opus #[fg=g]30% #[fg=d]· #[fg=d]fable #[fg=r]85%"},
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]opus #[fg=g]30% #[fg=d]· #[fg=d]fable #[fg=r]85% #[fg=d]6d23h"},
 		{"warn multiple", body(wk, scopedLimit("Opus", "30", reset), scopedLimit("Fable", "85", reset)), ScopedWarn,
-			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=r]85%"},
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=r]85% #[fg=d]6d23h"},
 		{"no reset time or name", body(wk, `{"kind":"weekly_scoped","percent":7}`), ScopedAlways,
 			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]scoped #[fg=g]7%"},
 		{"scoped only", body(scopedLimit("Fable", "60", "")), ScopedWarn, "#[fg=d]fable #[fg=y]60%"},
@@ -314,7 +314,7 @@ func TestLine(t *testing.T) {
 		want   string
 	}{
 		{"off", sample, ScopedOff, false, "5h 27% 4h10m · wk 3%"},
-		{"scoped warn", sample, ScopedWarn, false, "5h 27% 4h10m · wk 3% · fable 90%"},
+		{"scoped warn", sample, ScopedWarn, false, "5h 27% 4h10m · wk 3% · fable 90% 6d23h"},
 		{"stale", sample, ScopedOff, true, "5h 27% 4h10m · wk 3% ?"},
 		{"empty", `{"limits":[]}`, ScopedOff, true, ""},
 		{"only hidden scoped", `{"limits":[{"kind":"weekly_scoped","percent":10}]}`, ScopedWarn, false, ""},
@@ -325,6 +325,35 @@ func TestLine(t *testing.T) {
 				t.Errorf("got  %q\nwant %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestCriticalLimitsShowTheirResetTime(t *testing.T) {
+	const (
+		session = `{"kind":"session","percent":27,"resets_at":"2026-12-08T22:11:00Z"}`
+		in      = `,"resets_at":"2026-12-11T12:00:00Z"}`
+		past    = `,"resets_at":"2026-12-08T17:00:00Z"}`
+		fable   = `{"kind":"weekly_scoped","scope":{"model":{"display_name":"Fable"}},"percent":`
+		weekly  = `{"kind":"weekly_all","percent":`
+	)
+	for _, tt := range []struct{ limits, want, tmux string }{
+		{session + "," + weekly + "100" + in, "5h 27% 4h11m · wk 100% 2d18h",
+			"#[fg=d]5h #[fg=g]27% #[fg=d]4h11m #[fg=d]· #[fg=d]wk #[fg=r]100% #[fg=d]2d18h#[fg=default]"},
+		{weekly + "80" + in, "wk 80% 2d18h", "#[fg=d]wk #[fg=r]80% #[fg=d]2d18h#[fg=default]"},
+		{weekly + "79.9" + in, "wk 79%", "#[fg=d]wk #[fg=y]79%#[fg=default]"},
+		{weekly + "100}", "wk 100%", "#[fg=d]wk #[fg=r]100%#[fg=default]"},
+		{weekly + "100" + past, "wk ?", "#[fg=d]wk ?#[fg=default]"},
+		{fable + "85" + in, "fable 85% 2d18h", "#[fg=d]fable #[fg=r]85% #[fg=d]2d18h#[fg=default]"},
+		{fable + "85" + past, "fable ?", "#[fg=d]fable ?#[fg=default]"},
+	} {
+		u := parse(t, `{"limits":[`+tt.limits+`]}`)
+		if got := Line(u, Thresholds{50, 80}, ScopedAlways, false, false, 0, now); got != tt.want {
+			t.Errorf("Line: got %q, want %q", got, tt.want)
+		}
+		c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
+		if got := Tmux(u, Thresholds{50, 80}, c, ScopedAlways, false, now); got != tt.tmux {
+			t.Errorf("Tmux: got %q, want %q", got, tt.tmux)
+		}
 	}
 }
 
@@ -343,9 +372,9 @@ func TestLineColors(t *testing.T) {
 func TestLineWidth(t *testing.T) {
 	u := parse(t, sample)
 	for cols, want := range map[int]string{
-		0:  "5h 27% 4h10m · wk 3% · fable 90% ?",
-		34: "5h 27% 4h10m · wk 3% · fable 90% ?",
-		33: "5h 27% · wk 3% · fable 90% ?",
+		0:  "5h 27% 4h10m · wk 3% · fable 90% 6d23h ?",
+		40: "5h 27% 4h10m · wk 3% · fable 90% 6d23h ?",
+		39: "5h 27% · wk 3% · fable 90% ?",
 		28: "5h 27% · wk 3% · fable 90% ?",
 		27: "5h 27% · wk 3% ?",
 		16: "5h 27% · wk 3% ?",
