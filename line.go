@@ -25,6 +25,9 @@ var startRefresh = func(dir string, args []string) error {
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = detached()
 	cmd.Dir = dir
+	if wd, err := usage.WorkingDir(); err == nil {
+		cmd.Env = append(cmd.Environ(), usage.WorkingDirEnv+"="+wd)
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}

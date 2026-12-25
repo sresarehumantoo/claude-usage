@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"os"
 	"os/exec"
@@ -73,6 +75,42 @@ func TestLineRefreshRunsInCacheDir(t *testing.T) {
 	}
 	if got, err := os.ReadFile(filepath.Join(dir, "pwd")); err != nil || strings.TrimSpace(string(got)) != want {
 		t.Errorf("the source command ran in %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestLineRefreshKeepsRelativeConfigDir(t *testing.T) {
+	bin := buildBinary(t)
+	sum := sha256.Sum256([]byte(testToken))
+	tokenID := hex.EncodeToString(sum[:8])
+	for _, tt := range []struct {
+		name, env string
+		args      []string
+	}{
+		{"--config-dir", "", []string{"--line", "--config-dir", "work"}},
+		{"CLAUDE_CONFIG_DIR", "work", []string{"--line"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			home, dir := t.TempDir(), t.TempDir()
+			t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "")
+			t.Setenv("CLAUDE_CONFIG_DIR", tt.env)
+			t.Setenv("HOME", home)
+			t.Setenv("XDG_CACHE_HOME", home)
+			t.Setenv("LocalAppData", home)
+			t.Chdir(dir)
+			if err := os.Mkdir("work", 0o700); err != nil {
+				t.Fatal(err)
+			}
+			creds := `{"claudeAiOauth":{"accessToken":"` + testToken + `"}}`
+			if err := os.WriteFile(filepath.Join("work", ".credentials.json"), []byte(creds), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			startAndAwaitRefresh(t, bin, tt.args...)
+			// The refresh fails at the dead proxy, and records with which token.
+			b, err := os.ReadFile(newFetcher("work").CacheFile + ".failed")
+			if err != nil || !strings.Contains(string(b), tokenID) {
+				t.Errorf("failure %q, %v, want one with the token from the relative directory", b, err)
+			}
+		})
 	}
 }
 
