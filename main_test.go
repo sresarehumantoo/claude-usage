@@ -618,6 +618,39 @@ func TestRunStatusLineSkipsCacheWhenStdinHasEverything(t *testing.T) {
 	}
 }
 
+func TestRunStatusLineStaleMark(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	resetCache := `{"limits":[{"kind":"weekly_scoped","percent":62,"resets_at":"` + past + `","scope":{"model":{"display_name":"Fable"}}}]}`
+	tests := []struct {
+		name  string
+		stdin string
+		cache string
+		cols  string
+		args  []string
+		want  string
+	}{
+		{"cached limit shown", statusLineJSON(true), lineCache, "", []string{"--scoped", "warn"}, "5h 23% 4h10m · wk 41% · fable 62% ?\n"},
+		{"cached session with a live weekly", `{"rate_limits":{"seven_day":{"used_percentage":41.2}}}`, lineCache, "", nil, "5h 5% · wk 41% ?\n"},
+		{"below --warn", statusLineJSON(true), lineCache, "", []string{"--scoped", "warn", "--warn", "70"}, "5h 23% 4h10m · wk 41%\n"},
+		{"already reset", statusLineJSON(true), resetCache, "", []string{"--scoped", "always"}, "5h 23% 4h10m · wk 41%\n"},
+		{"dropped to fit", statusLineJSON(true), lineCache, "30", []string{"--scoped", "always"}, "5h 23% · wk 41%\n"},
+		{"not dropped", statusLineJSON(true), lineCache, "33", []string{"--scoped", "always"}, "5h 23% · wk 41% · fable 62% ?\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			writeCache(t, tt.cache, time.Hour)
+			t.Setenv("COLUMNS", tt.cols)
+			setStdin(t, tt.stdin)
+			stubRefresh(t)
+			var out, errOut bytes.Buffer
+			if code := run(append([]string{"--statusline"}, tt.args...), &out, &errOut); code != 0 || out.String() != tt.want {
+				t.Errorf("exit %d, stdout %q, want %q", code, out.String(), tt.want)
+			}
+		})
+	}
+}
+
 func TestRunStatusLineFitsColumns(t *testing.T) {
 	writeCache(t, lineCache, 0)
 	for cols, want := range map[string]string{

@@ -35,6 +35,8 @@ type Limit struct {
 			DisplayName string `json:"display_name"`
 		} `json:"model"`
 	} `json:"scope"`
+	// Live marks a limit that did not come from the cache, which can be stale.
+	Live bool `json:"-"`
 }
 
 type ExtraUsage struct {

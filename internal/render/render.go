@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -96,6 +97,7 @@ type part struct {
 	label   string
 	value   float64
 	expired bool
+	live    bool
 	reset   string
 }
 
@@ -104,7 +106,7 @@ type part struct {
 func parts(u *usage.Usage, th Thresholds, scoped Scoped, now time.Time) []part {
 	var out []part
 	for _, l := range u.AllLimits() {
-		p := part{value: l.Value(), expired: l.Expired(now)}
+		p := part{value: l.Value(), expired: l.Expired(now), live: l.Live}
 		switch l.Kind {
 		case usage.KindSession:
 			p.label = "5h"
@@ -174,6 +176,7 @@ func paint(color bool, code, s string) string {
 
 // Line is Tmux as plain text, or with ANSI colors. With cols > 0 it leaves
 // out the session reset time, then limits from the end, until the line fits.
+// stale marks the line only while it shows a limit that is not live.
 func Line(u *usage.Usage, th Thresholds, scoped Scoped, stale, color bool, cols int, now time.Time) string {
 	ps := parts(u, th, scoped, now)
 	format := func(color bool) string {
@@ -192,7 +195,7 @@ func Line(u *usage.Usage, th Thresholds, scoped Scoped, stale, color bool, cols 
 			}
 		}
 		line := strings.Join(segs, " "+paint(color, "2", "·")+" ")
-		if stale {
+		if stale && slices.ContainsFunc(ps, func(p part) bool { return !p.live }) {
 			line += " " + paint(color, "2", "?")
 		}
 		return line
