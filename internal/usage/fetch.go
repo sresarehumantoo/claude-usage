@@ -187,47 +187,32 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 			return nil, unthrottled(err, "make "+filepath.Dir(f.CacheFile)+" writable or free up disk space")
 		}
 	}
-	var token string
-	loaded := false
-	if backingOff {
-		t, err := f.token(ctx)
-		if errors.Is(err, ErrNoLogin) {
-			// The refused token's backoff is moot once its login is gone.
-			fl.TokenErr, fl.NoLogin, fl.Err = true, true, stripControl(err.Error())
-			fl.Until = now.Add(min(maxAge, tokenRetry))
-			_ = f.writeFailure(fl)
-			return nil, err
+	token, err := f.token(ctx)
+	id := tokenID(token)
+	// The refused token's backoff is moot once its login is gone.
+	if backingOff && !errors.Is(err, ErrNoLogin) && (err != nil || id == fl.Token) {
+		fl.Checked = now
+		if errors.Is(err, context.DeadlineExceeded) {
+			fl = fl.tokenTimedOut(time.Now(), maxAge)
 		}
-		if err != nil || tokenID(t) == fl.Token {
-			fl.Checked = now
+		_ = f.writeFailure(fl)
+		return nil, fl.err(now, maxAge)
+	}
+	if err != nil {
+		// Keeping the count lets the backoff of an outage go on afterwards.
+		if maxAge > 0 {
+			fl.TokenErr, fl.NoLogin, fl.Err = true, errors.Is(err, ErrNoLogin), stripControl(err.Error())
 			if errors.Is(err, context.DeadlineExceeded) {
 				fl = fl.tokenTimedOut(time.Now(), maxAge)
+			} else {
+				fl.Until = now.Add(min(maxAge, tokenRetry))
 			}
 			_ = f.writeFailure(fl)
-			return nil, fl.err(now, maxAge)
 		}
-		token, loaded = t, true
-	}
-	if !loaded {
-		t, err := f.token(ctx)
-		if err != nil {
-			// This keeps the backoff of an outage going on meanwhile.
-			if maxAge > 0 {
-				fl.TokenErr, fl.NoLogin, fl.Err = true, errors.Is(err, ErrNoLogin), stripControl(err.Error())
-				if errors.Is(err, context.DeadlineExceeded) {
-					fl = fl.tokenTimedOut(time.Now(), maxAge)
-				} else if until := now.Add(min(maxAge, tokenRetry)); until.After(fl.Until) {
-					fl.Until = until
-				}
-				_ = f.writeFailure(fl)
-			}
-			return nil, err
-		}
-		token = t
+		return nil, err
 	}
 	// A new token, such as one Claude Code just refreshed, resets the backoff
 	// but not the server's Retry-After, which is for the account.
-	id := tokenID(token)
 	if fl.Token != id {
 		fl.Until, fl.Count = time.Time{}, 0
 	}
