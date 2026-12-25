@@ -22,7 +22,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	os.Unsetenv("NO_PROXY")
 	os.Unsetenv("no_proxy")
-	startRefresh = func([]string) error { return errors.New("tests must stub startRefresh") }
+	startRefresh = func(string, []string) error { return errors.New("tests must stub startRefresh") }
 	os.Exit(m.Run())
 }
 
@@ -337,7 +337,7 @@ func stubRefresh(t *testing.T) *[][]string {
 	var calls [][]string
 	old := startRefresh
 	t.Cleanup(func() { startRefresh = old })
-	startRefresh = func(args []string) error {
+	startRefresh = func(_ string, args []string) error {
 		calls = append(calls, args)
 		return nil
 	}

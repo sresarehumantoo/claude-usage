@@ -169,6 +169,8 @@ format = '$output '
 
 Bars that do not read ANSI colors, such as waybar, polybar and i3blocks, can run `NO_COLOR=1 claude-usage --line`.
 
+The command given with `--source-command` to `--line` or `--statusline` runs in the cache directory, so a script needs an absolute path there.
+
 ### Claude Code status line
 
 In `~/.claude/settings.json`:
