@@ -102,8 +102,9 @@ func KeychainService(configDir string) string {
 }
 
 // LoadCredentials reads the login Claude Code stored for configDir (see
-// ConfigDir), falling back to the Keychain on macOS. It never refreshes the
-// token: that would rotate the refresh token out from under Claude Code.
+// ConfigDir), falling back to the Keychain on macOS when the file has no
+// usable login. It never refreshes the token: that would rotate the refresh
+// token out from under Claude Code.
 func LoadCredentials(ctx context.Context, configDir string, now time.Time) (Credentials, error) {
 	// Reading a leading ~ relative to the working directory could pick up a
 	// planted login.
@@ -123,11 +124,22 @@ func LoadCredentials(ctx context.Context, configDir string, now time.Time) (Cred
 	if dir != "" {
 		data, err = readRegular(path)
 	}
-	if errors.Is(err, os.ErrNotExist) && goos == "darwin" {
-		service := KeychainService(configDir)
-		data, err = readKeychain(ctx, service)
-		path = "the macOS Keychain (" + service + ")"
+	c, err := checkCredentials(path, data, err, now)
+	if goos != "darwin" || !errors.Is(err, ErrNoLogin) && !errors.Is(err, ErrExpired) {
+		return c, err
 	}
+	service := KeychainService(configDir)
+	data, kerr := readKeychain(ctx, service)
+	c, kerr = checkCredentials("the macOS Keychain ("+service+")", data, kerr, now)
+	// Without a login in the Keychain either, the error about the file says
+	// more. A Keychain that could not be read may hold the login in use.
+	if errors.Is(kerr, ErrNoLogin) && !errors.Is(err, os.ErrNotExist) {
+		return Credentials{}, err
+	}
+	return c, kerr
+}
+
+func checkCredentials(path string, data []byte, err error, now time.Time) (Credentials, error) {
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errNoItem) {
 		return Credentials{}, fmt.Errorf("%w: reading %s: %w (log in with `claude` first)", ErrNoLogin, path, err)
 	}
