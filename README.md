@@ -50,7 +50,7 @@ claude-usage --statusline  # the same for Claude Code's statusLine
 | `--ok-color`, `--warn-color`, `--crit-color`, `--dim-color` | `green`, `yellow`, `red`, `colour244` | tmux colors for `--tmux` |
 | `--scoped` | `off` | per-model weekly limits in `--tmux`, `--line` and `--statusline`: `off`, `warn` (only from `--warn`) or `always` |
 | `--config-dir` | `$CLAUDE_CONFIG_DIR` or `~/.claude` | Claude Code config directory of the account to show, see [Credentials](#credentials) |
-| `--source-command` | | shell command that prints the usage JSON, as `--json` does, to use instead of the API, see [Claude Code on another machine](#claude-code-on-another-machine) |
+| `--source-command` | | shell command that prints the usage JSON, as `--json` does, to use instead of the API; runs with `sh`, which Windows usually lacks, see [Claude Code on another machine](#claude-code-on-another-machine) |
 | `--pane` | | with `--tmux` and `--source-command`: use the command only while this tmux pane has `@claude-usage-source` set |
 | `--version` | | print the version |
 
