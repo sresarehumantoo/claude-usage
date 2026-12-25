@@ -75,7 +75,7 @@ func CacheFile(key string) string {
 // line redrawing every few seconds cannot keep a rate limit tripped.
 func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
 	g := *f
-	var cacheErr error
+	cacheErr := errNoCacheDir
 	if f.CacheFile != "" {
 		if g.root, cacheErr = openCache(filepath.Dir(f.CacheFile)); cacheErr == nil {
 			defer g.root.Close()
@@ -84,11 +84,11 @@ func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 	// The cache is what throttles runs with a max age, such as every tmux
 	// client on every redraw, so without it they don't call the API at all.
 	if g.root == nil && maxAge > 0 {
-		reason, hint := cacheErr, "make it a directory only you can write to"
-		if reason == nil {
-			reason, hint = errNoCacheDir, "set HOME or XDG_CACHE_HOME (LocalAppData on Windows)"
+		hint := "make it a directory only you can write to"
+		if f.CacheFile == "" {
+			hint = "set HOME or XDG_CACHE_HOME (LocalAppData on Windows)"
 		}
-		return Snapshot{CacheErr: cacheErr}, cleanError{fmt.Errorf("not calling the usage API without a cache to throttle it: %w; %s, or run without --max-age", reason, hint)}
+		return Snapshot{CacheErr: cacheErr}, cleanError{fmt.Errorf("not calling the usage API without a cache to throttle it: %w; %s, or run without --max-age", cacheErr, hint)}
 	}
 	snap, err := g.get(ctx, maxAge)
 	snap.CacheErr = cacheErr

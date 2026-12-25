@@ -122,6 +122,18 @@ func TestRunWithoutCacheDirDoesNotFetchWithMaxAge(t *testing.T) {
 	}
 }
 
+func TestRunWithoutCacheDirSaysWhy(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
+	for _, v := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
+		t.Setenv(v, "")
+	}
+	var out, errOut bytes.Buffer
+	run(nil, &out, &errOut)
+	if msg := errOut.String(); !strings.Contains(msg, "not using the cache: no user cache directory") || !strings.Contains(msg, "proxyconnect") {
+		t.Errorf("stderr %q, want the reason and a request", msg)
+	}
+}
+
 func TestRunScopedFlag(t *testing.T) {
 	for _, v := range []string{"off", "warn", "always"} {
 		var out, errOut bytes.Buffer
