@@ -329,9 +329,10 @@ func runSource(ctx context.Context, command, key string) ([]byte, error) {
 	}
 	cmd := exec.CommandContext(ctx, "sh", args...)
 	// An ssh ControlPersist master started by the command keeps stdout open.
+	// ErrWaitDelay then means that the command itself succeeded.
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
-	if err != nil {
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			if msg := lastLine(ee.Stderr); msg != "" {

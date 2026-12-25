@@ -53,6 +53,17 @@ func TestRunSourceCommand(t *testing.T) {
 	}
 }
 
+func TestRunSourceCommandChildKeepsOutputOpen(t *testing.T) {
+	sourceEnv(t)
+	var out, errOut bytes.Buffer
+	if code := run([]string{"--json", "--source-command", `sleep 5 & printf %s "$CU_TEST_BODY"`}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	if got, want := out.String(), os.Getenv("CU_TEST_BODY")+"\n"; got != want {
+		t.Errorf("stdout %q, want %q", got, want)
+	}
+}
+
 func TestRunSourceCommandFailure(t *testing.T) {
 	sourceEnv(t)
 	var out, errOut bytes.Buffer
