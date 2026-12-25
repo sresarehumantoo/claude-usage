@@ -3,11 +3,13 @@
 Shows your Claude subscription usage (the 5-hour session limit, the weekly limit and any per-model weekly limits) in the terminal, in the tmux status bar while the active pane is running Claude Code, and in Claude Code's own status line or a shell prompt.
 
 ```
-Session (5h)  ████████░░░░░░░░░░░░░░░░░░░░░░  27.1%  resets in 4h11m (17:10)
-Weekly        █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3.6%  resets in 6d23h (Tue 15 Dec 12:00)
-Weekly Fable  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   0.0%  resets in 6d23h (Tue 15 Dec 12:00)
+Session (5h)  ████│███░░░░░░░░░░░░░░░░░░░░░░  27.1%  resets in 4h11m (03:36)
+Weekly        ██████│███████████░░░░░░░░░░░░  60.0%  resets in 5d13h (Thu 31 Dec 12:25)
+Weekly Fable  █░░░░░│░░░░░░░░░░░░░░░░░░░░░░░   3.6%  resets in 5d13h (Thu 31 Dec 12:25)
 Extra usage   off
 ```
+
+The `│` on a bar marks how much of that limit's window has elapsed, so a bar filled past it is being used up faster than the window passes.
 
 It uses the login Claude Code already has, and queries the same usage endpoint as Claude Code's `/usage` command. That endpoint is not a documented public API, so it may change without notice.
 

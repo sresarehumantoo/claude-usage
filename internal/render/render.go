@@ -203,6 +203,38 @@ func Line(u *usage.Usage, th Thresholds, scoped Scoped, stale, color bool, cols 
 	return format(color)
 }
 
+var windows = map[string]time.Duration{
+	usage.KindSession:      5 * time.Hour,
+	usage.KindWeeklyAll:    7 * 24 * time.Hour,
+	usage.KindWeeklyScoped: 7 * 24 * time.Hour,
+}
+
+// tickCell returns the cell, in a bar of width cells, that marks how much of
+// the limit's window has elapsed, or -1 when that is not known.
+func tickCell(l usage.Limit, width int, now time.Time) int {
+	if l.ResetsAt == nil || l.Expired(now) {
+		return -1
+	}
+	window, left := windows[l.Kind], l.ResetsAt.Sub(now)
+	if left > window {
+		return -1
+	}
+	return int(time.Duration(width) * (window - left) / window)
+}
+
+func drawBar(width, filled, tick int, color bool, code string) string {
+	full := func(n int) string { return paint(color, code, strings.Repeat("█", n)) }
+	empty := func(n int) string { return paint(color, "2", strings.Repeat("░", n)) }
+	switch {
+	case tick < 0:
+		return full(filled) + empty(width-filled)
+	case tick < filled:
+		// Reverse video keeps the cell filled behind the tick.
+		return full(tick) + paint(color, code+";7", "│") + full(filled-tick-1) + empty(width-filled)
+	}
+	return full(filled) + empty(tick-filled) + "│" + empty(width-tick-1)
+}
+
 // Terminal fits lines into cols columns by shortening the bars, then leaving
 // out the reset dates, then the bars; cols <= 0 means no limit.
 func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, cols int, now time.Time) {
@@ -261,7 +293,7 @@ func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, cols int, 
 		line := fmt.Sprintf("%-*s  ", width, Label(l))
 		if bar > 0 {
 			filled := int(min(max(p, 0), 100)/100*float64(bar) + 0.5)
-			line += paint(color, code, strings.Repeat("█", filled)) + paint(color, "2", strings.Repeat("░", bar-filled)) + " "
+			line += drawBar(bar, filled, tickCell(l, bar, now), color, code) + " "
 		}
 		line += paint(color, code, percent)
 		if resets[i] != "" {

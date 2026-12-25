@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -179,8 +180,51 @@ func TestTerminal(t *testing.T) {
 	if strings.Contains(buf.String(), "\x1b[") {
 		t.Error("escape codes with color off")
 	}
-	if n := strings.Count(lines[0], "█"); n != 8 {
-		t.Errorf("session bar has %d filled cells, want 8", n)
+	if want := "  █████│██" + strings.Repeat("░", 22) + "  27.4%"; !strings.Contains(lines[0], want) {
+		t.Errorf("session line %q lacks %q, 8 filled cells with a tick", lines[0], want)
+	}
+}
+
+func TestTerminalTick(t *testing.T) {
+	full, empty := func(n int) string { return strings.Repeat("█", n) }, func(n int) string { return strings.Repeat("░", n) }
+	limit := func(kind, percent, resetsAt string) string {
+		return `{"kind":"` + kind + `","percent":` + percent + `,"resets_at":"` + resetsAt + `"}`
+	}
+	for _, tt := range []struct{ name, limit, want string }{
+		{"in the filled part", limit("weekly_all", "60", "2026-12-14T07:00:00Z"), full(6) + "│" + full(11) + empty(12)},
+		{"in the empty part", limit("weekly_all", "10", "2026-12-12T06:00:00Z"), full(3) + empty(12) + "│" + empty(14)},
+		{"in the last filled cell", limit("session", "50", "2026-12-08T20:35:00Z"), full(14) + "│" + empty(15)},
+		{"in the first empty cell", limit("session", "50", "2026-12-08T20:30:00Z"), full(15) + "│" + empty(14)},
+		{"per-model limit", limit("weekly_scoped", "0", "2026-12-12T06:00:00Z"), empty(15) + "│" + empty(14)},
+		{"full bar", limit("session", "130", "2026-12-08T20:30:00Z"), full(15) + "│" + full(14)},
+		{"window just started", limit("session", "0", "2026-12-08T23:00:00Z"), "│" + empty(29)},
+		{"window about to end", limit("weekly_all", "100", "2026-12-08T18:00:00.000000001Z"), full(29) + "│"},
+		{"before the window", limit("session", "50", "2026-12-08T23:00:01Z"), full(15) + empty(15)},
+		{"expired", limit("session", "50", "2026-12-08T18:00:00Z"), empty(30)},
+		{"no reset time", `{"kind":"session","percent":50}`, full(15) + empty(15)},
+		{"unknown kind", limit("monthly", "50", "2026-12-08T20:30:00Z"), full(15) + empty(15)},
+	} {
+		u := parse(t, `{"limits":[`+tt.limit+`]}`)
+		for _, color := range []bool{false, true} {
+			var buf bytes.Buffer
+			Terminal(&buf, u, Thresholds{50, 80}, color, 0, now)
+			if !slices.Contains(strings.Fields(stripANSI(buf.String())), tt.want) {
+				t.Errorf("%s, color %v: got %q, want %q", tt.name, color, buf.String(), tt.want)
+			}
+		}
+	}
+}
+
+func TestTerminalTickColors(t *testing.T) {
+	for percent, want := range map[string]string{
+		"60": "\x1b[33m" + strings.Repeat("█", 15) + "\x1b[0m\x1b[33;7m│\x1b[0m\x1b[33m██\x1b[0m",
+		"10": "\x1b[2m" + strings.Repeat("░", 12) + "\x1b[0m│\x1b[2m" + strings.Repeat("░", 14) + "\x1b[0m",
+	} {
+		var buf bytes.Buffer
+		Terminal(&buf, parse(t, `{"limits":[{"kind":"session","percent":`+percent+`,"resets_at":"2026-12-08T20:30:00Z"}]}`), Thresholds{50, 80}, true, 0, now)
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("%s%%: %q lacks %q", percent, buf.String(), want)
+		}
 	}
 }
 
@@ -209,7 +253,7 @@ func TestTerminalWidth(t *testing.T) {
 			if n := utf8.RuneCountInString(line); n > c.cols {
 				t.Errorf("%d columns: %d wide: %q", c.cols, n, line)
 			}
-			if n := strings.Count(line, "█") + strings.Count(line, "░"); n != c.bar {
+			if n := strings.Count(line, "█") + strings.Count(line, "░") + strings.Count(line, "│"); n != c.bar {
 				t.Errorf("%d columns: bar of %d, want %d: %q", c.cols, n, c.bar, line)
 			}
 			if _, reset, _ := strings.Cut(line, "resets"); strings.Contains(reset, "(") != c.dates {
