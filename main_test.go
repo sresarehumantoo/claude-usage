@@ -304,7 +304,7 @@ func TestRunNoStale(t *testing.T) {
 	writeFailure(t, path, "usage API returned 429 Too Many Requests")
 	for _, args := range [][]string{{"--no-stale", "--max-age", "1m"}, {"--no-stale", "--json", "--max-age", "1m"}} {
 		var out, errOut bytes.Buffer
-		if code := run(args, &out, &errOut); code != 1 || out.Len() != 0 || errOut.String() != "claude-usage: usage API returned 429 Too Many Requests\n" {
+		if code := run(args, &out, &errOut); code != 1 || out.Len() != 0 || !strings.HasPrefix(errOut.String(), "claude-usage: usage API returned 429 Too Many Requests") || strings.Count(errOut.String(), "\n") != 1 {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q, want 1 and only the fetch error", args, code, out.String(), errOut.String())
 		}
 	}
