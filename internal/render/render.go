@@ -140,25 +140,37 @@ func (p part) percent() string {
 	return fmt.Sprintf("%.0f%%", math.Floor(p.value))
 }
 
-func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool, now time.Time) string {
-	var segs []string
-	for _, p := range parts(u, th, scoped, now) {
-		if p.expired {
-			segs = append(segs, fmt.Sprintf("#[fg=%s]%s ?", c.Dim, p.label))
-			continue
-		}
-		s := fmt.Sprintf("#[fg=%s]%s #[fg=%s]%s", c.Dim, p.label, c.Levels[th.Level(p.value)], p.percent())
-		if p.reset != "" {
-			s += fmt.Sprintf(" #[fg=%s]%s", c.Dim, p.reset)
-		}
-		segs = append(segs, s)
-	}
-	if len(segs) == 0 {
+// join builds the line Tmux and Line share. paint styles a piece of it with
+// one of levels or with dim. stale marks the line only while it shows a limit
+// that is not live.
+func join(ps []part, th Thresholds, stale bool, levels [3]string, dim string, paint func(style, s string) string) string {
+	if len(ps) == 0 {
 		return ""
 	}
-	line := strings.Join(segs, fmt.Sprintf(" #[fg=%s]· ", c.Dim))
-	if stale {
-		line += fmt.Sprintf(" #[fg=%s]?", c.Dim)
+	segs := make([]string, len(ps))
+	for i, p := range ps {
+		if p.expired {
+			segs[i] = paint(dim, p.label+" ?")
+			continue
+		}
+		segs[i] = paint(dim, p.label) + " " + paint(levels[th.Level(p.value)], p.percent())
+		if p.reset != "" {
+			segs[i] += " " + paint(dim, p.reset)
+		}
+	}
+	line := strings.Join(segs, " "+paint(dim, "·")+" ")
+	if stale && slices.ContainsFunc(ps, func(p part) bool { return !p.live }) {
+		line += " " + paint(dim, "?")
+	}
+	return line
+}
+
+func Tmux(u *usage.Usage, th Thresholds, c TmuxColors, scoped Scoped, stale bool, now time.Time) string {
+	line := join(parts(u, th, scoped, now), th, stale, c.Levels, c.Dim, func(color, s string) string {
+		return "#[fg=" + color + "]" + s
+	})
+	if line == "" {
+		return ""
 	}
 	// Not push-default/pop-default: pop-default resets the default to
 	// status-style, so a later #[default] would lose status-right-style.
@@ -176,29 +188,10 @@ func paint(color bool, code, s string) string {
 
 // Line is Tmux as plain text, or with ANSI colors. With cols > 0 it leaves
 // out the session reset time, then limits from the end, until the line fits.
-// stale marks the line only while it shows a limit that is not live.
 func Line(u *usage.Usage, th Thresholds, scoped Scoped, stale, color bool, cols int, now time.Time) string {
 	ps := parts(u, th, scoped, now)
 	format := func(color bool) string {
-		if len(ps) == 0 {
-			return ""
-		}
-		segs := make([]string, len(ps))
-		for i, p := range ps {
-			if p.expired {
-				segs[i] = paint(color, "2", p.label+" ?")
-				continue
-			}
-			segs[i] = paint(color, "2", p.label) + " " + paint(color, levelCodes[th.Level(p.value)], p.percent())
-			if p.reset != "" {
-				segs[i] += " " + paint(color, "2", p.reset)
-			}
-		}
-		line := strings.Join(segs, " "+paint(color, "2", "·")+" ")
-		if stale && slices.ContainsFunc(ps, func(p part) bool { return !p.live }) {
-			line += " " + paint(color, "2", "?")
-		}
-		return line
+		return join(ps, th, stale, levelCodes, "2", func(code, s string) string { return paint(color, code, s) })
 	}
 	fits := func() bool { return cols <= 0 || utf8.RuneCountInString(format(false)) <= cols }
 	if !fits() {
