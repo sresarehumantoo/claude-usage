@@ -26,9 +26,8 @@ var (
 const keychainService = "Claude Code-credentials"
 
 type Credentials struct {
-	AccessToken      string `json:"accessToken"`
-	ExpiresAt        int64  `json:"expiresAt"`
-	SubscriptionType string `json:"subscriptionType"`
+	AccessToken string `json:"accessToken"`
+	ExpiresAt   int64  `json:"expiresAt"`
 }
 
 var (
