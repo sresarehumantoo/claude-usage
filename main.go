@@ -298,9 +298,10 @@ func newFetcher(configDir string) *usage.Fetcher {
 // hand it on to a remote shell, as ssh does.
 var sourceKey = regexp.MustCompile(`^[A-Za-z0-9._@:/+=-]{1,128}$`)
 
-// paneSource returns the pane's @claude-usage-source, or "" when it is unset.
+// paneSource returns the pane's @claude-usage-source, which it can inherit from
+// its window, its session or the global options, or "" when it is unset.
 func paneSource(pane string) (string, error) {
-	out, err := exec.Command("tmux", "show-options", "-pqv", "-t", pane, "@claude-usage-source").Output()
+	out, err := exec.Command("tmux", "display-message", "-p", "-t", pane, "#{@claude-usage-source}").Output()
 	if err != nil {
 		return "", fmt.Errorf("reading @claude-usage-source of pane %s: %w", pane, err)
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -109,7 +110,7 @@ func TestRunPaneNeedsTmuxAndSourceCommand(t *testing.T) {
 	}
 }
 
-// fakeTmux puts a tmux on PATH that prints value for show-options.
+// fakeTmux puts a tmux on PATH that prints value.
 func fakeTmux(t *testing.T, dir, value string) {
 	t.Helper()
 	bin := filepath.Join(dir, "bin")
@@ -150,10 +151,54 @@ func TestRunTmuxPane(t *testing.T) {
 				t.Errorf("command arguments %q, want %q", got, tt.args)
 			}
 			b, _ := os.ReadFile(filepath.Join(dir, "tmux"))
-			if got, want := string(b), "show-options -pqv -t %3 @claude-usage-source\n"; got != want {
+			if got, want := string(b), "display-message -p -t %3 #{@claude-usage-source}\n"; got != want {
 				t.Errorf("tmux called with %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// The segment's condition on @claude-usage-source in claude-usage.tmux sees
+// inherited values, so paneSource has to as well.
+func TestPaneSourceInherits(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	// Socket paths are too short for t.TempDir on macOS.
+	dir, err := os.MkdirTemp("/tmp", "claude-usage-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	t.Setenv("TMUX_TMPDIR", dir)
+	t.Setenv("TMUX", "")
+	tmux := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("tmux", args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("tmux %q: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	tmux("-f", "/dev/null", "new-session", "-d", "exec sleep 60")
+	t.Cleanup(func() { exec.Command("tmux", "kill-server").Run() })
+	pane := tmux("display-message", "-p", "#{pane_id}")
+	expect := func(want string) {
+		t.Helper()
+		if got, err := paneSource(pane); got != want || err != nil {
+			t.Errorf("got %q, %v, want %q", got, err, want)
+		}
+	}
+	expect("")
+	for _, scope := range []string{"-g", "-w", "-p"} {
+		tmux("set-option", scope, "@claude-usage-source", "from"+scope)
+		expect("from" + scope)
+	}
+	for _, v := range []string{"#{pane_id}", "#(echo x)", "#S", "%H"} {
+		tmux("set-option", "-p", "@claude-usage-source", v)
+		if got, err := paneSource(pane); err == nil {
+			t.Errorf("%s: got %q, want it refused unexpanded", v, got)
+		}
 	}
 }
 
