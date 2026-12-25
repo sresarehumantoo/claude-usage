@@ -108,7 +108,29 @@ The plugin uses `@claude-usage-bin` if it is set. Otherwise it uses `bin/claude-
 | `@claude-usage-source-command` | | command that prints the usage of a pane's remote session, see [Claude Code on another machine](#claude-code-on-another-machine) |
 | `@claude-usage-bin` | | use this binary, without building `bin/claude-usage` |
 
-tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment shows that one account in every pane, whichever account each pane's Claude Code uses.
+tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment then shows that account in every pane, except in panes marked as described in [A different account per pane](#a-different-account-per-pane).
+
+### A different account per pane
+
+To show the account that each pane's Claude Code uses, let the pane name its config directory, with the same options as for [Claude Code on another machine](#claude-code-on-another-machine):
+
+```tmux
+set -g @claude-usage-source-command 'claude-usage --json --no-stale --config-dir "$1"'
+```
+
+and start Claude Code with a wrapper in your shell, here `claude_in DIR [claude arguments]`:
+
+```sh
+claude_in() {
+    [ -n "$TMUX" ] && tmux set -p -t "$TMUX_PANE" @claude-usage-source "$1"
+    CLAUDE_CONFIG_DIR=$1 claude "${@:2}"
+    local rc=$?
+    [ -n "$TMUX" ] && tmux set -pu -t "$TMUX_PANE" @claude-usage-source
+    return $rc
+}
+```
+
+For example, `claude_in ~/.claude-work`. The directory must be an absolute path, which the shell makes of `~`, of at most 128 letters, digits and `._@:/+=-`; with a space or any other character in it the segment stays empty. On macOS, spell it exactly as when you logged in, see [Credentials](#credentials). A plain `claude` shows the account of `@claude-usage-config-dir` as before. If `claude-usage` is not on tmux's `PATH`, give its full path. There is one source command for all panes, so to show remote sessions as well, use a script that tells a directory from a host by its leading `/`.
 
 ### Claude Code on another machine
 
