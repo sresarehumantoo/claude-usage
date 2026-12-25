@@ -92,6 +92,44 @@ func TestGetRefusesSharedCacheDir(t *testing.T) {
 	}
 }
 
+func TestGetWithUnwritableCacheDir(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can write to any directory")
+	}
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	if _, err := f.Get(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(f.CacheFile, old, old); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(f.CacheFile)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o700) })
+	calls.Store(0)
+	token := f.Token
+	f.Token = func(context.Context) (string, error) {
+		t.Error("loaded the token with max age")
+		return "tok", nil
+	}
+	for range 10 {
+		snap, err := f.Get(context.Background(), 5*time.Minute)
+		if !errors.Is(err, os.ErrPermission) || !strings.Contains(err.Error(), "without a cache to throttle it") || !snap.Stale || string(snap.Body) != okBody {
+			t.Fatalf("got %q stale=%v, %v; want the stale cache and the reason", snap.Body, snap.Stale, err)
+		}
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("server called %d times with max age, want 0", n)
+	}
+	f.Token = token
+	if snap, err := f.Get(context.Background(), 0); err != nil || snap.Stale || calls.Load() != 1 {
+		t.Errorf("without max age: stale=%v, %v after %d calls; want a fetch", snap.Stale, err, calls.Load())
+	}
+}
+
 func TestClaimRefreshDoesNotFollowMarkerSymlink(t *testing.T) {
 	f := newClaimFetcher(t)
 	dir := filepath.Dir(f.CacheFile)

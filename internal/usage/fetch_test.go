@@ -579,6 +579,27 @@ func TestGetDoesNotFollowSymlinks(t *testing.T) {
 	}
 }
 
+func TestGetThrottlesWhenResponseCannotBeCached(t *testing.T) {
+	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
+	if err := os.MkdirAll(f.CacheFile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if snap, err := f.Get(context.Background(), 5*time.Minute); err != nil || string(snap.Body) != okBody {
+		t.Fatalf("got %q, %v; want the response", snap.Body, err)
+	}
+	for range 10 {
+		if snap, err := f.Get(context.Background(), 5*time.Minute); err == nil || !strings.Contains(err.Error(), "saving the last response") {
+			t.Fatalf("got %q, %v; want the reason", snap.Body, err)
+		}
+	}
+	if n := calls.Load(); n != 1 {
+		t.Errorf("server called %d times, want 1", n)
+	}
+	if _, err := f.Get(context.Background(), 0); err != nil || calls.Load() != 2 {
+		t.Errorf("without max age: %v after %d calls; want a fetch", err, calls.Load())
+	}
+}
+
 func TestGetIgnoresOversizedCache(t *testing.T) {
 	f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(okBody)) })
 	if err := os.MkdirAll(filepath.Dir(f.CacheFile), 0o700); err != nil {
