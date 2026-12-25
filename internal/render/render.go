@@ -231,9 +231,9 @@ func Terminal(w io.Writer, u *usage.Usage, th Thresholds, color bool, cols int, 
 		if l.ResetsAt == nil {
 			continue
 		}
-		local := l.ResetsAt.In(now.Location())
+		local := l.ResetsAt.In(now.Location()).Round(time.Minute)
 		when := local.Format("15:04")
-		if local.Sub(now) > 24*time.Hour {
+		if l.ResetsAt.Sub(now) > 24*time.Hour {
 			when = local.Format("Mon 2 Jan 15:04")
 		}
 		in := Remaining(l.ResetsAt.Sub(now))

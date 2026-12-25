@@ -231,6 +231,34 @@ func TestTerminalResetInThePast(t *testing.T) {
 	}
 }
 
+func TestTerminalRoundsResetClock(t *testing.T) {
+	for resetsAt, want := range map[string]string{
+		"2026-12-08T22:09:59.94Z": "resets in 4h10m (22:10)",
+		"2026-12-08T22:10:00.13Z": "resets in 4h10m (22:10)",
+		"2026-12-08T23:59:59.9Z":  "resets in 6h00m (00:00)",
+		"2026-12-14T23:59:59.9Z":  "resets in 6d6h (Tue 15 Dec 00:00)",
+	} {
+		var buf bytes.Buffer
+		Terminal(&buf, parse(t, `{"limits":[{"kind":"session","percent":5,"resets_at":"`+resetsAt+`"}]}`), Thresholds{50, 80}, false, 0, now)
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("%s: output lacks %q: %q", resetsAt, want, buf.String())
+		}
+	}
+}
+
+func TestTerminalExpiresAtTheExactReset(t *testing.T) {
+	for resetsAt, expired := range map[string]bool{
+		"2026-12-08T17:59:59.9Z": true,
+		"2026-12-08T18:00:00.1Z": false,
+	} {
+		var buf bytes.Buffer
+		Terminal(&buf, parse(t, `{"limits":[{"kind":"session","percent":5,"resets_at":"`+resetsAt+`"}]}`), Thresholds{50, 80}, false, 0, now)
+		if got := strings.Contains(buf.String(), "?"); got != expired || !strings.Contains(buf.String(), "resets now (18:00)") {
+			t.Errorf("%s: expired = %v, want %v: %q", resetsAt, got, expired, buf.String())
+		}
+	}
+}
+
 func TestTmuxResetInThePast(t *testing.T) {
 	c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
 	u := parse(t, `{"limits":[
