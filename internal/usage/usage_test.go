@@ -122,6 +122,18 @@ func TestParseToleratesBadFields(t *testing.T) {
 			[]lim{{"weekly_all", 4, false, ""}}},
 		{"NaN string percent", `{"limits":[{"kind":"session","percent":"NaN"},` + good + `]}`,
 			[]lim{{"weekly_all", 4, false, ""}}},
+		{"percent above 100", `{"limits":[{"kind":"session","percent":250},` + good + `]}`,
+			[]lim{{"session", 250, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"huge percent", `{"limits":[{"kind":"session","percent":1e308},{"kind":"session","percent":"1000"},` + good + `]}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"infinite percent", `{"limits":[{"kind":"session","percent":"Inf"},` + good + `]}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"negative percent", `{"limits":[{"kind":"session","percent":-5},` + good + `]}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
+		{"huge percent_precise", `{"limits":[{"kind":"session","percent":5,"percent_precise":1e308},` + good + `]}`,
+			[]lim{{"session", 5, false, ""}, {"weekly_all", 4, false, ""}}},
+		{"huge window utilization", `{"five_hour":{"utilization":1e308},"seven_day":{"utilization":4}}`,
+			[]lim{{"weekly_all", 4, false, ""}}},
 		{"bool percent", `{"limits":[{"kind":"session","percent":true},` + good + `]}`,
 			[]lim{{"weekly_all", 4, false, ""}}},
 		{"missing percent", `{"limits":[{"kind":"session"},` + good + `]}`,
@@ -180,6 +192,17 @@ func TestParseToleratesBadFields(t *testing.T) {
 	}
 }
 
+func TestParseCapsTheNumberOfLimits(t *testing.T) {
+	entries := `{"kind":"session","percent":"x"},{"kind":"session","percent":5}` + strings.Repeat(`,{"kind":"weekly_scoped","percent":5}`, 29000)
+	u, err := Parse([]byte(`{"limits":[` + entries + `]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := u.AllLimits(); len(got) != maxLimits || got[0].Kind != KindSession {
+		t.Errorf("got %d limits, want the first %d usable ones", len(got), maxLimits)
+	}
+}
+
 func TestParseExtraUsage(t *testing.T) {
 	tests := []struct {
 		body string
@@ -188,6 +211,7 @@ func TestParseExtraUsage(t *testing.T) {
 		{`{"extra_usage":null}`, nil},
 		{`{"extra_usage":"x"}`, nil},
 		{`{"extra_usage":{"is_enabled":"yes","utilization":"x"}}`, &ExtraUsage{}},
+		{`{"extra_usage":{"is_enabled":true,"utilization":1e308}}`, &ExtraUsage{IsEnabled: true}},
 		{`{"extra_usage":{"is_enabled":true,"utilization":12}}`, &ExtraUsage{IsEnabled: true, Utilization: ptr(12.0)}},
 	}
 	for _, tt := range tests {
