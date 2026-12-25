@@ -336,7 +336,7 @@ func runSource(ctx context.Context, command, key string) ([]byte, error) {
 	// An ssh ControlPersist master started by the command keeps stdout open.
 	// ErrWaitDelay then means that the command itself succeeded.
 	cmd.WaitDelay = time.Second
-	err := cmd.Run()
+	err := runCommand(cmd)
 	if len(out.buf) > usage.MaxSource {
 		return out.buf, nil // which the Fetcher refuses
 	}

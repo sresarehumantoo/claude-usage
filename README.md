@@ -116,7 +116,7 @@ When Claude Code runs over ssh, mosh or similar, the pane's command is `ssh`, an
 - `@claude-usage-source`, a pane option, says the pane is showing a remote session. Its value, at most 128 letters, digits and `._@:/+=-`, is yours to define, for example the host.
 - `@claude-usage-source-command` runs with `sh` and that value as `$1`, and prints the usage JSON, which `claude-usage --json` prints on the remote.
 
-While the pane option is set, the segment shows whatever the pane's command is, with that command's data, cached and backed off like the API, one cache per value. While it is unset, the segment works as before. The command's stdin is empty, so use a login that does not prompt, and keep `--max-age` off on the remote side: the local cache already limits how often the command runs.
+While the pane option is set, the segment shows whatever the pane's command is, with that command's data, cached and backed off like the API, one cache per value. While it is unset, the segment works as before. The command runs without a terminal and with an empty stdin, so use a login that does not prompt, and keep `--max-age` off on the remote side: the local cache already limits how often the command runs.
 
 With claude-usage installed on the remote:
 
