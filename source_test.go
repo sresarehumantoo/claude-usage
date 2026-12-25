@@ -73,6 +73,29 @@ func TestRunSourceCommandFailure(t *testing.T) {
 	}
 }
 
+func TestRunSourceCommandTooMuchOutput(t *testing.T) {
+	dir := sourceEnv(t)
+	var out, errOut bytes.Buffer
+	code := run([]string{"--source-command", `head -c 3000000 /dev/zero; sleep 3; touch "$CU_TEST_DIR/finished"`}, &out, &errOut)
+	if want := "source command printed more than 1048576 bytes"; code != 1 || !strings.Contains(errOut.String(), want) {
+		t.Errorf("exit %d, stderr %q, want 1 and %q", code, errOut.String(), want)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "finished")); err == nil {
+		t.Error("the command was left to finish")
+	}
+}
+
+func TestTailWriter(t *testing.T) {
+	var w tailWriter
+	for range 1000 {
+		fmt.Fprintf(&w, "%s\n", strings.Repeat("x", 99))
+	}
+	fmt.Fprintln(&w, "last")
+	if got := lastLine(w); len(w) != 4096 || got != "last" {
+		t.Errorf("kept %d bytes ending in %q, want 4096 and last", len(w), got)
+	}
+}
+
 func TestRunPaneNeedsTmuxAndSourceCommand(t *testing.T) {
 	for _, args := range [][]string{
 		{"--pane", "%1"},
