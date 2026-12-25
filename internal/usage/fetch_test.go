@@ -454,6 +454,43 @@ func TestGetRateLimitSaysWhenToRetry(t *testing.T) {
 	}
 }
 
+func TestGetSaysWhenThisRunMayRetry(t *testing.T) {
+	for _, old := range []bool{false, true} {
+		f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "600")
+			http.Error(w, "slow down", http.StatusTooManyRequests)
+		})
+		_, first := f.Get(context.Background(), 30*time.Minute)
+		fl, _ := rooted(t, f).readFailure()
+		if fl.Err != "usage API returned 429 Too Many Requests" {
+			t.Errorf("recorded %q, want no retry time", fl.Err)
+		}
+		if old {
+			fl.Err = first.Error()
+			rooted(t, f).writeFailure(fl)
+		}
+		_, backoff := f.Get(context.Background(), 30*time.Minute)
+		_, plain := f.Get(context.Background(), 0)
+		for _, c := range []struct {
+			name string
+			err  error
+			at   time.Time
+		}{
+			{"failed run", first, fl.Until},
+			{"run with max age", backoff, fl.Until},
+			{"plain run", plain, fl.RetryAfter},
+		} {
+			want := "usage API returned 429 Too Many Requests; retry after " + ShortTime(c.at, time.Now())
+			if c.err == nil || c.err.Error() != want {
+				t.Errorf("recorded by an old version %v, %s: got %v, want %s", old, c.name, c.err, want)
+			}
+		}
+		if n := calls.Load(); n != 1 {
+			t.Errorf("server called %d times, want 1", n)
+		}
+	}
+}
+
 func TestGetRetryAfterIsCapped(t *testing.T) {
 	for _, v := range []string{"999999999", "Fri, 31 Dec 9999 23:59:59 GMT"} {
 		f, _ := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {

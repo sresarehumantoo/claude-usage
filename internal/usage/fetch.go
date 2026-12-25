@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -177,7 +178,7 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	fl = fl.dropFuture(now, maxAge)
 	backingOff := ok && fl.backingOff(now, maxAge)
 	if backingOff && fl.waiting(now) {
-		return nil, fl.err()
+		return nil, fl.err(now, maxAge)
 	}
 	// Writing the record back shows that the outcome can be recorded too, which
 	// is what keeps the next run from loading the token and fetching again.
@@ -203,7 +204,7 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 				fl = fl.tokenTimedOut(time.Now(), maxAge)
 			}
 			_ = f.writeFailure(fl)
-			return nil, fl.err()
+			return nil, fl.err(now, maxAge)
 		}
 		token, loaded = t, true
 	}
@@ -245,20 +246,15 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	if retryAfter > 0 {
 		next.RetryAfter = now.Add(retryAfter)
 	}
-	retryAt := next.RetryAfter
 	if maxAge > 0 {
 		next.Count++
 		next.Until = now.Add(max(backoff(maxAge, next.Count), retryAfter))
-		retryAt = next.Until
-	}
-	if retryAt.After(now) {
-		err = fmt.Errorf("%w; retry after %s", err, ShortTime(retryAt, now))
 	}
 	if maxAge > 0 || retryAfter > 0 {
 		next.Err = stripControl(err.Error())
 		_ = f.writeFailure(next)
 	}
-	return nil, err
+	return nil, next.withRetryTime(err, now, maxAge)
 }
 
 // ShortTime formats t in now's location as 15:04, adding the date when t is
@@ -470,11 +466,28 @@ type failure struct {
 	NoLogin  bool `json:"no_login,omitempty"`
 }
 
-func (fl failure) err() error {
+func (fl failure) err(now time.Time, maxAge time.Duration) error {
 	if fl.NoLogin {
 		return ErrNoLogin
 	}
-	return errors.New(fl.Err)
+	// Up to v0.3.0 the text included the retry time of the run that failed.
+	text, _, _ := strings.Cut(fl.Err, "; retry after ")
+	return fl.withRetryTime(errors.New(text), now, maxAge)
+}
+
+func (fl failure) withRetryTime(err error, now time.Time, maxAge time.Duration) error {
+	if !fl.backingOff(now, maxAge) {
+		return err
+	}
+	return fmt.Errorf("%w; retry after %s", err, ShortTime(fl.retryAt(maxAge), now))
+}
+
+// retryAt is when a run with maxAge may fetch again.
+func (fl failure) retryAt(maxAge time.Duration) time.Time {
+	if maxAge > 0 && fl.Until.After(fl.RetryAfter) {
+		return fl.Until
+	}
+	return fl.RetryAfter
 }
 
 // dropFuture clears times further ahead than refresh sets them, which were
@@ -507,7 +520,7 @@ func (fl failure) tokenTimedOut(now time.Time, maxAge time.Duration) failure {
 }
 
 func (fl failure) backingOff(now time.Time, maxAge time.Duration) bool {
-	return now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)
+	return now.Before(fl.retryAt(maxAge))
 }
 
 // waiting reports whether a refresh during the backoff would only return the
