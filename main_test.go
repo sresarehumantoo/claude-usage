@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -25,7 +26,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv("CU_TEST_MAIN") != "" {
 		main()
 	}
-	startRefresh = func([]string) error { return errors.New("tests must stub startRefresh") }
+	startRefresh = func(string, []string) error { return errors.New("tests must stub startRefresh") }
 	os.Exit(m.Run())
 }
 
@@ -108,6 +109,60 @@ func TestRunTmuxMaxAgeFloor(t *testing.T) {
 	}
 }
 
+// TestRunPluginFlags takes the flags from claude-usage.tmux, so renaming one
+// there or in run fails here instead of blanking the status bar.
+func TestRunPluginFlags(t *testing.T) {
+	dir := sourceEnv(t)
+	fakeTmux(t, dir, "")
+	reset := time.Now().Add(4*time.Hour + 10*time.Minute + 10*time.Second).UTC().Format(time.RFC3339)
+	path := writeCache(t, `{"limits":[
+		{"kind":"session","percent":95,"resets_at":"`+reset+`"},
+		{"kind":"weekly_all","percent":85},
+		{"kind":"weekly_scoped","percent":55,"scope":{"model":{"display_name":"Fable"}}}
+	]}`, 10*time.Minute)
+	if err := os.Rename(path, usage.CacheFile(dir)); err != nil {
+		t.Fatal(err)
+	}
+	values := map[string][]string{
+		"--tmux":           nil,
+		"--max-age":        {"1h"},
+		"--warn":           {"60"},
+		"--crit":           {"90"},
+		"--ok-color":       {"colour1"},
+		"--warn-color":     {"colour2"},
+		"--crit-color":     {"colour3"},
+		"--dim-color":      {"colour4"},
+		"--scoped":         {"always"},
+		"--config-dir":     {dir},
+		"--source-command": {"exit 1"},
+		"--pane":           {"%3"},
+	}
+	plugin, err := os.ReadFile("claude-usage.tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args []string
+	for _, line := range regexp.MustCompile(`(cmd\+?|pane)=.*`).FindAllString(string(plugin), -1) {
+		for _, flag := range regexp.MustCompile(`--[a-z-]+`).FindAllString(line, -1) {
+			v, ok := values[flag]
+			if !ok {
+				t.Fatalf("no value to test %s with", flag)
+			}
+			args = append(append(args, flag), v...)
+			delete(values, flag)
+		}
+	}
+	if len(values) != 0 {
+		t.Errorf("claude-usage.tmux does not pass %v", values)
+	}
+	var out, errOut bytes.Buffer
+	code := run(args, &out, &errOut)
+	want := "#[fg=colour4]5h #[fg=colour3]95% #[fg=colour4]4h10m #[fg=colour4]· #[fg=colour4]wk #[fg=colour2]85% #[fg=colour4]· #[fg=colour4]fable #[fg=colour1]55%#[fg=default]"
+	if code != 0 || out.String() != want {
+		t.Errorf("%q: exit %d, stderr %q\ngot  %q\nwant %q", args, code, errOut.String(), out.String(), want)
+	}
+}
+
 func TestRunWithoutCacheDirDoesNotFetchWithMaxAge(t *testing.T) {
 	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
 	for _, v := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
@@ -122,6 +177,18 @@ func TestRunWithoutCacheDirDoesNotFetchWithMaxAge(t *testing.T) {
 	code := run([]string{"--max-age", "1m"}, &out, &errOut)
 	if msg := errOut.String(); code != 1 || strings.Count(msg, "claude-usage:") != 1 || !strings.Contains(msg, "set HOME or XDG_CACHE_HOME") || !strings.Contains(msg, "run without --max-age") || strings.Contains(msg, "proxyconnect") {
 		t.Errorf("--max-age 1m: exit %d, stderr %q; want 1, one error and no request", code, msg)
+	}
+}
+
+func TestRunWithoutCacheDirSaysWhy(t *testing.T) {
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", testToken)
+	for _, v := range []string{"XDG_CACHE_HOME", "HOME", "LocalAppData"} {
+		t.Setenv(v, "")
+	}
+	var out, errOut bytes.Buffer
+	run(nil, &out, &errOut)
+	if msg := errOut.String(); !strings.Contains(msg, "not using the cache: no user cache directory") || !strings.Contains(msg, "proxyconnect") {
+		t.Errorf("stderr %q, want the reason and a request", msg)
 	}
 }
 
@@ -362,7 +429,7 @@ func stubRefresh(t *testing.T) *[][]string {
 	var calls [][]string
 	old := startRefresh
 	t.Cleanup(func() { startRefresh = old })
-	startRefresh = func(args []string) error {
+	startRefresh = func(_ string, args []string) error {
 		calls = append(calls, args)
 		return nil
 	}
@@ -640,6 +707,39 @@ func TestRunStatusLineSkipsCacheWhenStdinHasEverything(t *testing.T) {
 	}
 	if _, err := os.Stat(path + ".failed"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("--statusline fetched in the foreground: %v", err)
+	}
+}
+
+func TestRunStatusLineStaleMark(t *testing.T) {
+	t.Setenv("NO_COLOR", "1")
+	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	resetCache := `{"limits":[{"kind":"weekly_scoped","percent":62,"resets_at":"` + past + `","scope":{"model":{"display_name":"Fable"}}}]}`
+	tests := []struct {
+		name  string
+		stdin string
+		cache string
+		cols  string
+		args  []string
+		want  string
+	}{
+		{"cached limit shown", statusLineJSON(true), lineCache, "", []string{"--scoped", "warn"}, "5h 23% 4h10m · wk 41% · fable 62% ?\n"},
+		{"cached session with a live weekly", `{"rate_limits":{"seven_day":{"used_percentage":41.2}}}`, lineCache, "", nil, "5h 5% · wk 41% ?\n"},
+		{"below --warn", statusLineJSON(true), lineCache, "", []string{"--scoped", "warn", "--warn", "70"}, "5h 23% 4h10m · wk 41%\n"},
+		{"already reset", statusLineJSON(true), resetCache, "", []string{"--scoped", "always"}, "5h 23% 4h10m · wk 41%\n"},
+		{"dropped to fit", statusLineJSON(true), lineCache, "30", []string{"--scoped", "always"}, "5h 23% · wk 41%\n"},
+		{"not dropped", statusLineJSON(true), lineCache, "33", []string{"--scoped", "always"}, "5h 23% · wk 41% · fable 62% ?\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			writeCache(t, tt.cache, time.Hour)
+			t.Setenv("COLUMNS", tt.cols)
+			setStdin(t, tt.stdin)
+			stubRefresh(t)
+			var out, errOut bytes.Buffer
+			if code := run(append([]string{"--statusline"}, tt.args...), &out, &errOut); code != 0 || out.String() != tt.want {
+				t.Errorf("exit %d, stdout %q, want %q", code, out.String(), tt.want)
+			}
+		})
 	}
 }
 

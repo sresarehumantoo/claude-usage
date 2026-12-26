@@ -100,6 +100,9 @@ func TestClaimRefreshDuringBackoff(t *testing.T) {
 		{"refused token checked recently", failure{Until: now.Add(time.Hour), Status: 401, Checked: now}, false},
 		{"refused token due a check", failure{Until: now.Add(time.Hour), Status: 401, Checked: now.Add(-time.Hour)}, true},
 		{"backoff over", failure{Until: now.Add(-time.Second), Status: 500}, true},
+		{"backoff from before the clock was set back", failure{Until: now.Add(5 * time.Hour), Status: 500}, true},
+		{"retry after from before the clock was set back", failure{RetryAfter: now.Add(5 * time.Hour), Status: 429}, true},
+		{"token check from before the clock was set back", failure{Until: now.Add(time.Hour), Status: 401, Checked: now.Add(30 * time.Minute)}, true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newClaimFetcher(t)

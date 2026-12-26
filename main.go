@@ -93,7 +93,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return fmt.Errorf("want off, warn or always")
 	})
 	configDir := fs.String("config-dir", "", "Claude Code config directory of the account to show (default $CLAUDE_CONFIG_DIR or ~/.claude)")
-	sourceCmd := fs.String("source-command", "", "shell `command` that prints the usage JSON, as from --json, to use instead of the API")
+	sourceCmd := fs.String("source-command", "", "shell `command` that prints the usage JSON, as from --json, to use instead of the API; runs with sh, which Windows usually lacks")
 	pane := fs.String("pane", "", "with --tmux and --source-command: use the command only while tmux pane `id` has @claude-usage-source set, with its value as $1")
 	noStale := fs.Bool("no-stale", false, "fail instead of showing cached data when a fetch fails; not with --tmux, --line or --statusline")
 	showVersion := fs.Bool("version", false, "print the version and exit")
