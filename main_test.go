@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -22,7 +23,7 @@ func TestMain(m *testing.M) {
 	os.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
 	os.Unsetenv("NO_PROXY")
 	os.Unsetenv("no_proxy")
-	startRefresh = func([]string) error { return errors.New("tests must stub startRefresh") }
+	startRefresh = func(string, []string) error { return errors.New("tests must stub startRefresh") }
 	os.Exit(m.Run())
 }
 
@@ -102,6 +103,60 @@ func TestRunTmuxMaxAgeFloor(t *testing.T) {
 		if code := run([]string{"--tmux", "--max-age", maxAge}, &out, &errOut); code != 0 || strings.HasSuffix(strings.TrimSuffix(out.String(), "#[fg=default]"), "?") {
 			t.Errorf("--max-age %s: exit %d, stdout %q, want the 40s old cache as fresh", maxAge, code, out.String())
 		}
+	}
+}
+
+// TestRunPluginFlags takes the flags from claude-usage.tmux, so renaming one
+// there or in run fails here instead of blanking the status bar.
+func TestRunPluginFlags(t *testing.T) {
+	dir := sourceEnv(t)
+	fakeTmux(t, dir, "")
+	reset := time.Now().Add(4*time.Hour + 10*time.Minute + 10*time.Second).UTC().Format(time.RFC3339)
+	path := writeCache(t, `{"limits":[
+		{"kind":"session","percent":95,"resets_at":"`+reset+`"},
+		{"kind":"weekly_all","percent":85},
+		{"kind":"weekly_scoped","percent":55,"scope":{"model":{"display_name":"Fable"}}}
+	]}`, 10*time.Minute)
+	if err := os.Rename(path, usage.CacheFile(dir)); err != nil {
+		t.Fatal(err)
+	}
+	values := map[string][]string{
+		"--tmux":           nil,
+		"--max-age":        {"1h"},
+		"--warn":           {"60"},
+		"--crit":           {"90"},
+		"--ok-color":       {"colour1"},
+		"--warn-color":     {"colour2"},
+		"--crit-color":     {"colour3"},
+		"--dim-color":      {"colour4"},
+		"--scoped":         {"always"},
+		"--config-dir":     {dir},
+		"--source-command": {"exit 1"},
+		"--pane":           {"%3"},
+	}
+	plugin, err := os.ReadFile("claude-usage.tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var args []string
+	for _, line := range regexp.MustCompile(`(cmd\+?|pane)=.*`).FindAllString(string(plugin), -1) {
+		for _, flag := range regexp.MustCompile(`--[a-z-]+`).FindAllString(line, -1) {
+			v, ok := values[flag]
+			if !ok {
+				t.Fatalf("no value to test %s with", flag)
+			}
+			args = append(append(args, flag), v...)
+			delete(values, flag)
+		}
+	}
+	if len(values) != 0 {
+		t.Errorf("claude-usage.tmux does not pass %v", values)
+	}
+	var out, errOut bytes.Buffer
+	code := run(args, &out, &errOut)
+	want := "#[fg=colour4]5h #[fg=colour3]95% #[fg=colour4]4h10m #[fg=colour4]· #[fg=colour4]wk #[fg=colour2]85% #[fg=colour4]· #[fg=colour4]fable #[fg=colour1]55%#[fg=default]"
+	if code != 0 || out.String() != want {
+		t.Errorf("%q: exit %d, stderr %q\ngot  %q\nwant %q", args, code, errOut.String(), out.String(), want)
 	}
 }
 
@@ -337,7 +392,7 @@ func stubRefresh(t *testing.T) *[][]string {
 	var calls [][]string
 	old := startRefresh
 	t.Cleanup(func() { startRefresh = old })
-	startRefresh = func(args []string) error {
+	startRefresh = func(_ string, args []string) error {
 		calls = append(calls, args)
 		return nil
 	}
