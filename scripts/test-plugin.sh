@@ -44,8 +44,12 @@ fi
 exec "$CU_TEST_TMUX" -L "$CU_TEST_SERVER" "$@"
 EOF
 
+# Builds the stub binary with CU_TEST_GO_WORKS set, and fails otherwise.
 cat >"$tmp/stubs/go" <<'EOF'
 #!/bin/sh
+if [ -n "$CU_TEST_GO_WORKS" ] && [ "$1 $2" = 'build -o' ]; then
+    exec cp "$CU_TEST_DIR/stub" "$3"
+fi
 echo "go: downloading golang.org/x/term v0.30.0" >&2
 echo "go: golang.org/x/term@v0.30.0: dial tcp: lookup proxy.golang.org: no such host #(touch $CU_TEST_DIR/pwned-go)" >&2
 exit 1
@@ -58,6 +62,8 @@ echo >>"$CU_TEST_DIR/argv"
 printf SEG
 EOF
 chmod +x "$tmp/stubs/tmux" "$tmp/stubs/go" "$tmp/stub"
+# On PATH in every case, so that the plugin never falls back to a real one.
+cp "$tmp/stub" "$tmp/stubs/claude-usage"
 
 # Copies the plugin and the stub binary into $1.
 install_plugin() {
@@ -113,6 +119,7 @@ expect_rejected() {
 
 start() {
     name=$1
+    t set-option -g status-left ''
     t set-option -g status-right END
     expect_status END
     sleep 0.2
@@ -175,6 +182,13 @@ t set-option -g @claude-usage-bin "$bin/claude-usage"
 load
 expect_argv "[$bin/claude-usage]$defaults"
 expect_status 'SEG END'
+
+start 'status-left'
+t set-option -g status-left '#{claude_usage}L'
+t set-option -g status-right ''
+load
+expect_argv "[$plugin/bin/claude-usage]$defaults"
+expect_status 'SEG L'
 
 start 'match that does not match'
 t set-option -g @claude-usage-match "^(it's|a,b|x{1}|#(touch $tmp/pwned-9))\$"
@@ -251,6 +265,24 @@ touch "$tmp/build/go.mod"
 load "$tmp/build"
 expect_messages "claude-usage: go build failed: go: golang.org/x/term@v0.30.0: dial tcp: lookup proxy.golang.org: no such host ##(touch $tmp/pwned-go)"
 expect_argv "[$tmp/build/bin/claude-usage]$defaults"
+expect_status 'SEG END'
+
+start 'rebuild after a change under internal'
+install_plugin "$tmp/rebuild"
+: >"$tmp/rebuild/bin/claude-usage"
+touch -t 202001010000 "$tmp/rebuild/bin/claude-usage"
+mkdir -p "$tmp/rebuild/internal/usage"
+touch "$tmp/rebuild/internal/usage/usage.go"
+CU_TEST_GO_WORKS=1 load "$tmp/rebuild"
+expect_messages ''
+expect_argv "[$tmp/rebuild/bin/claude-usage]$defaults"
+expect_status 'SEG END'
+
+start 'binary from PATH'
+install_plugin "$tmp/no-binary"
+rm "$tmp/no-binary/bin/claude-usage"
+load "$tmp/no-binary"
+expect_argv "[$tmp/stubs/claude-usage]$defaults"
 expect_status 'SEG END'
 
 name='injected commands'

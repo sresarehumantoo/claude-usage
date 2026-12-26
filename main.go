@@ -58,8 +58,8 @@ Exit status:
   0  usage shown, possibly from the cache after a failed fetch (the error
      goes to stderr); with --tmux, --line or --statusline, also when there
      is nothing to show
-  1  nothing to show: no login, the fetch failed with nothing cached, or
-     the response could not be read
+  1  nothing to show: no login, the fetch failed with nothing cached or
+     with --no-stale, or the response could not be read
   2  invalid flags
 `
 
@@ -93,8 +93,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return fmt.Errorf("want off, warn or always")
 	})
 	configDir := fs.String("config-dir", "", "Claude Code config directory of the account to show (default $CLAUDE_CONFIG_DIR or ~/.claude)")
-	sourceCmd := fs.String("source-command", "", "shell `command` that prints the usage JSON, as from --json, to use instead of the API")
+	sourceCmd := fs.String("source-command", "", "shell `command` that prints the usage JSON, as from --json, to use instead of the API; runs with sh, which Windows usually lacks")
 	pane := fs.String("pane", "", "with --tmux and --source-command: use the command only while tmux pane `id` has @claude-usage-source set, with its value as $1")
+	noStale := fs.Bool("no-stale", false, "fail instead of showing cached data when a fetch fails; not with --tmux, --line or --statusline")
 	showVersion := fs.Bool("version", false, "print the version and exit")
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: claude-usage [flags]\n\nShow Claude subscription usage: the 5h session and weekly limits.\n\nFlags:\n")
@@ -114,6 +115,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if *pane != "" && (!*tmux || *sourceCmd == "") {
 		fmt.Fprintln(stderr, "--pane needs --tmux and --source-command")
+		fs.Usage()
+		return 2
+	}
+	if *noStale && (*tmux || *line || *statusline) {
+		fmt.Fprintln(stderr, "--no-stale does not go with --tmux, --line or --statusline")
 		fs.Usage()
 		return 2
 	}
@@ -178,7 +184,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if snap.CacheErr != nil && !*tmux && !errors.Is(err, snap.CacheErr) {
 		fmt.Fprintln(stderr, "claude-usage: not using the cache:", snap.CacheErr)
 	}
-	if snap.Body == nil {
+	if snap.Body == nil || snap.Stale && *noStale {
 		// An empty segment keeps the status line clean for API-key logins;
 		// running claude-usage in a terminal shows why.
 		if *tmux {
@@ -298,9 +304,10 @@ func newFetcher(configDir string) *usage.Fetcher {
 // hand it on to a remote shell, as ssh does.
 var sourceKey = regexp.MustCompile(`^[A-Za-z0-9._@:/+=-]{1,128}$`)
 
-// paneSource returns the pane's @claude-usage-source, or "" when it is unset.
+// paneSource returns the pane's @claude-usage-source, which it can inherit from
+// its window, its session or the global options, or "" when it is unset.
 func paneSource(pane string) (string, error) {
-	out, err := exec.Command("tmux", "show-options", "-pqv", "-t", pane, "@claude-usage-source").Output()
+	out, err := exec.Command("tmux", "display-message", "-p", "-t", pane, "#{@claude-usage-source}").Output()
 	if err != nil {
 		return "", fmt.Errorf("reading @claude-usage-source of pane %s: %w", pane, err)
 	}
@@ -327,20 +334,51 @@ func runSource(ctx context.Context, command, key string) ([]byte, error) {
 	if key != "" {
 		args = append(args, key)
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	out := limitWriter{stop: cancel}
+	var errOut tailWriter
 	cmd := exec.CommandContext(ctx, "sh", args...)
+	cmd.Stdout, cmd.Stderr = &out, &errOut
 	// An ssh ControlPersist master started by the command keeps stdout open.
+	// ErrWaitDelay then means that the command itself succeeded.
 	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	if err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			if msg := lastLine(ee.Stderr); msg != "" {
-				return nil, fmt.Errorf("source command failed: %v: %s", err, msg)
-			}
+	err := runCommand(cmd)
+	if len(out.buf) > usage.MaxSource {
+		return out.buf, nil // which the Fetcher refuses
+	}
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		if msg := lastLine(errOut); msg != "" {
+			return nil, fmt.Errorf("source command failed: %w: %s", err, msg)
 		}
 		return nil, fmt.Errorf("source command failed: %w", err)
 	}
-	return out, nil
+	return out.buf, nil
+}
+
+// limitWriter collects output and calls stop once there is more than
+// usage.MaxSource of it.
+type limitWriter struct {
+	buf  []byte
+	stop func()
+}
+
+func (w *limitWriter) Write(p []byte) (int, error) {
+	w.buf = append(w.buf, p...)
+	if len(w.buf) > usage.MaxSource {
+		w.stop()
+		return 0, io.ErrShortWrite
+	}
+	return len(p), nil
+}
+
+// tailWriter keeps the last 4096 bytes written to it.
+type tailWriter []byte
+
+func (w *tailWriter) Write(p []byte) (int, error) {
+	*w = append(*w, p...)
+	*w = (*w)[max(0, len(*w)-4096):]
+	return len(p), nil
 }
 
 func lastLine(b []byte) string {
