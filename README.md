@@ -52,9 +52,10 @@ claude-usage --statusline  # the same for Claude Code's statusLine
 | `--config-dir` | `$CLAUDE_CONFIG_DIR` or `~/.claude` | Claude Code config directory of the account to show, see [Credentials](#credentials) |
 | `--source-command` | | shell command that prints the usage JSON, as `--json` does, to use instead of the API; runs with `sh`, which Windows usually lacks, see [Claude Code on another machine](#claude-code-on-another-machine) |
 | `--pane` | | with `--tmux` and `--source-command`: use the command only while this tmux pane has `@claude-usage-source` set |
+| `--no-stale` | off | fail instead of showing cached data when a fetch fails; not with `--tmux`, `--line` or `--statusline` |
 | `--version` | | print the version |
 
-Color in the terminal follows `NO_COLOR` and is off when output is not a terminal. To fit the terminal width (or `COLUMNS` when output is not a terminal), the bars shrink, then the reset dates go, then the bars; very narrow terminals still wrap. `claude-usage --help` also lists the environment variables and exit codes: 0 when usage was shown, even from the cache after a failed fetch; 1 when there is nothing to show; 2 for invalid flags.
+Color in the terminal follows `NO_COLOR` and is off when output is not a terminal. To fit the terminal width (or `COLUMNS` when output is not a terminal), the bars shrink, then the reset dates go, then the bars; very narrow terminals still wrap. `claude-usage --help` also lists the environment variables and exit codes: 0 when usage was shown, even from the cache after a failed fetch; 1 when there is nothing to show, or when a fetch failed with `--no-stale`; 2 for invalid flags.
 
 ### Credentials
 
@@ -70,7 +71,7 @@ Under WSL, if Claude Code runs on the Windows side, point claude-usage at its lo
 
 It never refreshes the token itself, because that would rotate the refresh token and log Claude Code out. If the token has expired, start `claude` once. API key logins have no plan limits, so there is nothing to show.
 
-Responses are cached in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS, `%LocalAppData%\claude-usage` on Windows), one cache per config directory, or per token with `CLAUDE_CODE_OAUTH_TOKEN`. The cache follows the directory, not the login in it: after logging in to another account in the same directory, the previous account's numbers can still be shown for up to `--max-age`, and as stale data while fetches fail. When a fetch fails, the last cached response is shown if it is less than a day old, and a note on stderr gives its age and the error. With `--json` that note is the only sign of stale data: stdout is still the cached response and the exit code is 0. A run that finds no subscription login, that is when neither the credentials file nor, on macOS, the Keychain item holds one, shows nothing cached. But a run only looks for the login when it is about to call the API, so after a logout cached data is still shown while it is younger than `--max-age` and during the backoff after an outage or rate limit. `--line` and `--statusline` leave that to their background refresh, so they show it until the refresh has found the login gone.
+Responses are cached in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS, `%LocalAppData%\claude-usage` on Windows), one cache per config directory, or per token with `CLAUDE_CODE_OAUTH_TOKEN`. The cache follows the directory, not the login in it: after logging in to another account in the same directory, the previous account's numbers can still be shown for up to `--max-age`, and as stale data while fetches fail. When a fetch fails, the last cached response is shown if it is less than a day old, and a note on stderr gives its age and the error. With `--json` that note is the only sign of stale data: stdout is still the cached response and the exit code is 0. With `--no-stale` the run fails instead: it prints only the error, on stderr, and the exit code is 1. A run that finds no subscription login, that is when neither the credentials file nor, on macOS, the Keychain item holds one, shows nothing cached. But a run only looks for the login when it is about to call the API, so after a logout cached data is still shown while it is younger than `--max-age` and during the backoff after an outage or rate limit. `--line` and `--statusline` leave that to their background refresh, so they show it until the refresh has found the login gone.
 
 Without a user cache directory (when `HOME` is unset, as under cron or `env -i`), nothing is cached. Nor is anything cached when the `claude-usage` cache directory is a symlink, or on Linux and macOS when it belongs to another user or can be written by other users; Windows has no such check and relies on `%LocalAppData%` being private to the user. The cache is what throttles runs with a nonzero `--max-age`, so without it they don't call the API at all: the tmux segment and `--line` stay empty, and `--statusline` shows only what Claude Code passes it; a plain terminal run still calls it, and says on stderr why nothing was cached. When the directory cannot be written to, as on a full disk, runs with a nonzero `--max-age` don't call the API either, but still show what is cached.
 
@@ -107,21 +108,43 @@ The plugin uses `@claude-usage-bin` if it is set. Otherwise it uses `bin/claude-
 | `@claude-usage-source-command` | | command that prints the usage of a pane's remote session, see [Claude Code on another machine](#claude-code-on-another-machine) |
 | `@claude-usage-bin` | | use this binary, without building `bin/claude-usage` |
 
-tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment shows that one account in every pane, whichever account each pane's Claude Code uses.
+tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_CONFIG_DIR` set only for `claude` is not seen there. To show another account, set `@claude-usage-config-dir`, for example to `~/.claude-work`. The segment then shows that account in every pane, except in panes marked as described in [A different account per pane](#a-different-account-per-pane).
+
+### A different account per pane
+
+To show the account that each pane's Claude Code uses, let the pane name its config directory, with the same options as for [Claude Code on another machine](#claude-code-on-another-machine):
+
+```tmux
+set -g @claude-usage-source-command 'claude-usage --json --no-stale --config-dir "$1"'
+```
+
+and start Claude Code with a wrapper in your shell, here `claude_in DIR [claude arguments]`:
+
+```sh
+claude_in() {
+    [ -n "$TMUX" ] && tmux set -p -t "$TMUX_PANE" @claude-usage-source "$1"
+    CLAUDE_CONFIG_DIR=$1 claude "${@:2}"
+    local rc=$?
+    [ -n "$TMUX" ] && tmux set -pu -t "$TMUX_PANE" @claude-usage-source
+    return $rc
+}
+```
+
+For example, `claude_in ~/.claude-work`. The directory must be an absolute path, which the shell makes of `~`, of at most 128 letters, digits and `._@:/+=-`; with a space or any other character in it the segment stays empty. On macOS, spell it exactly as when you logged in, see [Credentials](#credentials). A plain `claude` shows the account of `@claude-usage-config-dir` as before. If `claude-usage` is not on tmux's `PATH`, give its full path. There is one source command for all panes, so to show remote sessions as well, use a script that tells a directory from a host by its leading `/`.
 
 ### Claude Code on another machine
 
 When Claude Code runs over ssh, mosh or similar, the pane's command is `ssh`, and the usage that matters is that of the remote login. tmux cannot see either, so whatever opens the connection marks the pane, and a command you choose fetches the usage:
 
 - `@claude-usage-source`, a pane option, says the pane is showing a remote session. Its value, at most 128 letters, digits and `._@:/+=-`, is yours to define, for example the host. Set on a window or a session, or globally, it applies to all panes there without a value of their own.
-- `@claude-usage-source-command` runs with `sh` and that value as `$1`, and prints the usage JSON, which `claude-usage --json` prints on the remote.
+- `@claude-usage-source-command` runs with `sh` and that value as `$1`, and prints the usage JSON, which `claude-usage --json --no-stale` prints on the remote.
 
 While the pane option is set, the segment shows whatever the pane's command is, with that command's data, cached and backed off like the API, one cache per value. While it is unset, the segment works as before. The command runs without a terminal and with an empty stdin, so use a login that does not prompt, and keep `--max-age` off on the remote side: the local cache already limits how often the command runs.
 
-With claude-usage installed on the remote:
+With a claude-usage that has `--no-stale` installed on the remote:
 
 ```tmux
-set -g @claude-usage-source-command 'ssh -o BatchMode=yes -o ConnectTimeout=5 "$1" claude-usage --json'
+set -g @claude-usage-source-command 'ssh -o BatchMode=yes -o ConnectTimeout=5 "$1" claude-usage --json --no-stale'
 ```
 
 and a wrapper in your shell to connect with, here for `cssh HOST [ssh arguments]`:
@@ -136,6 +159,8 @@ cssh() {
 }
 ```
 
+`--no-stale` makes a failed fetch on the remote count as one here, so that the segment shows the trailing `?`. Without it the remote prints its cached data, which then looks fresh. An older claude-usage on the remote refuses the flag, and the segment gets no new data until it is updated.
+
 The command runs in a non-login shell on the remote, so if `claude-usage` is not on that `PATH`, give its full path. For a remote with several Claude accounts, put the account in the value and pick it apart in a script, since tmux runs `%` in option values through strftime:
 
 ```sh
@@ -143,7 +168,7 @@ The command runs in a non-login shell on the remote, so if `claude-usage` is not
 # claude-usage-remote HOST[/CONFIG-DIR], with CONFIG-DIR relative to the remote home
 host=${1%%/*}
 dir=${1#"$host"}
-exec ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" claude-usage --json ${dir:+--config-dir "${dir#/}"}
+exec ssh -o BatchMode=yes -o ConnectTimeout=5 "$host" claude-usage --json --no-stale ${dir:+--config-dir "${dir#/}"}
 ```
 
 ```tmux

@@ -9,6 +9,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/sresarehumantoo/claude-usage/internal/usage"
 )
 
 // sourceEnv gives run an empty cache and no login, so only a source command
@@ -213,6 +216,39 @@ func TestRunTmuxPaneCachePerSource(t *testing.T) {
 	}
 	if got, want := sourceArgs(t, dir), "[a]\n[b]\n"; got != want {
 		t.Errorf("command runs %q, want %q: one per source, then the cache", got, want)
+	}
+}
+
+func TestRunSourceCommandRemoteFetchFails(t *testing.T) {
+	dir := sourceEnv(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CU_TEST_EXE", exe)
+	body := filepath.Join(dir, "body")
+	if err := os.WriteFile(body, []byte(os.Getenv("CU_TEST_BODY")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const remote = `CU_TEST_MAIN=1 HOME="$CU_TEST_DIR/remote" XDG_CACHE_HOME="$CU_TEST_DIR/remote" "$CU_TEST_EXE" --json --no-stale --source-command 'cat "$CU_TEST_DIR/body"'`
+	show := func() string {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		if code := run([]string{"--tmux", "--source-command", remote}, &out, &errOut); code != 0 {
+			t.Fatalf("exit %d: %s", code, errOut.String())
+		}
+		return out.String()
+	}
+	if got := show(); !strings.Contains(got, "27%") || strings.Contains(got, "?") {
+		t.Fatalf("got %q, want fresh data", got)
+	}
+	os.Remove(body)
+	at := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(usage.CacheFile("source:"+remote+"\x00"), at, at); err != nil {
+		t.Fatal(err)
+	}
+	if got := show(); !strings.Contains(got, "27%") || !strings.Contains(got, "?") {
+		t.Errorf("after the remote's fetch failed: got %q, want the cached data marked stale", got)
 	}
 }
 
