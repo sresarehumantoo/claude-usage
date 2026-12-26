@@ -58,7 +58,7 @@ func (w *rateWindow) limit(kind string) (usage.Limit, bool) {
 	if w == nil || w.UsedPercentage == nil {
 		return usage.Limit{}, false
 	}
-	l := usage.Limit{Kind: kind, Percent: *w.UsedPercentage}
+	l := usage.Limit{Kind: kind, Percent: *w.UsedPercentage, Live: true}
 	if w.ResetsAt != nil {
 		t := time.Unix(int64(*w.ResetsAt), 0)
 		l.ResetsAt = &t
