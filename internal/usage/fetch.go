@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -69,7 +70,7 @@ func CacheFile(key string) string {
 }
 
 // Get returns the usage body, from the cache when it is younger than maxAge.
-// With maxAge set it needs a usable cache, and fails without one.
+// With maxAge set it needs a cache it can write to, and fails without one.
 // When a fetch fails but a cache exists, it returns the stale snapshot along
 // with the fetch error, unless the error is ErrNoLogin or the cache is older
 // than maxStale. A failed request is not retried before the time the
@@ -91,7 +92,7 @@ func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 		if reason == nil {
 			reason, hint = errNoCacheDir, "set HOME or XDG_CACHE_HOME (LocalAppData on Windows)"
 		}
-		return Snapshot{CacheErr: cacheErr}, cleanError{fmt.Errorf("not calling the usage API without a cache to throttle it: %w; %s, or run without --max-age", reason, hint)}
+		return Snapshot{CacheErr: cacheErr}, cleanError{unthrottled(reason, hint)}
 	}
 	snap, err := g.get(ctx, maxAge)
 	snap.CacheErr = cacheErr
@@ -99,6 +100,10 @@ func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 		err = cleanError{err}
 	}
 	return snap, err
+}
+
+func unthrottled(reason error, hint string) error {
+	return fmt.Errorf("not calling the usage API without a cache to throttle it: %w; %s, or run without --max-age", reason, hint)
 }
 
 // cleanError strips control characters from an error's text, which can carry
@@ -173,58 +178,54 @@ func (f *Fetcher) Cached(maxAge time.Duration) (Snapshot, error) {
 func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, error) {
 	now := time.Now()
 	fl, ok := f.readFailure()
-	fl = fl.clamp(now, maxAge)
-	var token string
-	loaded := false
-	if ok && fl.backingOff(now, maxAge) {
-		if fl.waiting(now) {
-			return nil, fl.err()
+	fl = fl.dropFuture(now, maxAge)
+	backingOff := ok && fl.backingOff(now, maxAge)
+	if backingOff && fl.waiting(now) {
+		return nil, fl.err(now, maxAge)
+	}
+	// Writing the record back shows that the outcome can be recorded too, which
+	// is what keeps the next run from loading the token and fetching again.
+	if maxAge > 0 {
+		if err := f.writeFailure(fl); err != nil {
+			return nil, unthrottled(err, "make "+filepath.Dir(f.CacheFile)+" writable or free up disk space")
 		}
-		t, err := f.token(ctx)
-		if errors.Is(err, ErrNoLogin) {
-			// The refused token's backoff is moot once its login is gone.
-			fl.TokenErr, fl.NoLogin, fl.Err = true, true, stripControl(err.Error())
-			fl.Until = now.Add(min(maxAge, tokenRetry))
-			f.writeFailure(fl)
-			return nil, err
+	}
+	token, err := f.token(ctx)
+	id := tokenID(token)
+	// The refused token's backoff is moot once its login is gone.
+	if backingOff && !errors.Is(err, ErrNoLogin) && (err != nil || id == fl.Token) {
+		fl.Checked = now
+		if errors.Is(err, context.DeadlineExceeded) {
+			fl = fl.tokenTimedOut(time.Now(), maxAge)
 		}
-		if err != nil || tokenID(t) == fl.Token {
-			fl.Checked = now
+		_ = f.writeFailure(fl)
+		return nil, fl.err(now, maxAge)
+	}
+	if err != nil {
+		// Keeping the count lets the backoff of an outage go on afterwards.
+		if maxAge > 0 {
+			fl.TokenErr, fl.NoLogin, fl.Err = true, errors.Is(err, ErrNoLogin), stripControl(err.Error())
 			if errors.Is(err, context.DeadlineExceeded) {
 				fl = fl.tokenTimedOut(time.Now(), maxAge)
+			} else {
+				fl.Until = now.Add(min(maxAge, tokenRetry))
 			}
-			f.writeFailure(fl)
-			return nil, fl.err()
+			_ = f.writeFailure(fl)
 		}
-		token, loaded = t, true
-	}
-	if !loaded {
-		t, err := f.token(ctx)
-		if err != nil {
-			// This keeps the backoff of an outage going on meanwhile.
-			if maxAge > 0 {
-				fl.TokenErr, fl.NoLogin, fl.Err = true, errors.Is(err, ErrNoLogin), stripControl(err.Error())
-				if errors.Is(err, context.DeadlineExceeded) {
-					fl = fl.tokenTimedOut(time.Now(), maxAge)
-				} else if until := now.Add(min(maxAge, tokenRetry)); until.After(fl.Until) {
-					fl.Until = until
-				}
-				f.writeFailure(fl)
-			}
-			return nil, err
-		}
-		token = t
+		return nil, err
 	}
 	// A new token, such as one Claude Code just refreshed, resets the backoff
 	// but not the server's Retry-After, which is for the account.
-	id := tokenID(token)
 	if fl.Token != id {
 		fl.Until, fl.Count = time.Time{}, 0
 	}
 	body, status, retryAfter, err := f.fetch(ctx, token)
 	if err == nil {
-		f.writeCache(body)
-		f.clearFailure()
+		if err := f.writeCache(body); err != nil && maxAge > 0 {
+			_ = f.writeFailure(failure{Until: time.Now().Add(maxAge), Token: id, Err: stripControl("saving the last response: " + err.Error())})
+		} else {
+			f.clearFailure()
+		}
 		return body, nil
 	}
 	// Runs without maxAge ignore the backoff, so they leave its count alone.
@@ -233,20 +234,15 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	if retryAfter > 0 {
 		next.RetryAfter = now.Add(retryAfter)
 	}
-	retryAt := next.RetryAfter
 	if maxAge > 0 {
 		next.Count++
 		next.Until = now.Add(max(backoff(maxAge, next.Count), retryAfter))
-		retryAt = next.Until
-	}
-	if retryAt.After(now) {
-		err = fmt.Errorf("%w; retry after %s", err, ShortTime(retryAt, now))
 	}
 	if maxAge > 0 || retryAfter > 0 {
 		next.Err = stripControl(err.Error())
-		f.writeFailure(next)
+		_ = f.writeFailure(next)
 	}
-	return nil, err
+	return nil, next.withRetryTime(err, now, maxAge)
 }
 
 // ShortTime formats t in now's location as 15:04, adding the date when t is
@@ -458,21 +454,42 @@ type failure struct {
 	NoLogin  bool `json:"no_login,omitempty"`
 }
 
-func (fl failure) err() error {
+func (fl failure) err(now time.Time, maxAge time.Duration) error {
 	if fl.NoLogin {
 		return ErrNoLogin
 	}
-	return errors.New(fl.Err)
+	// Up to v0.3.0 the text included the retry time of the run that failed.
+	text, _, _ := strings.Cut(fl.Err, "; retry after ")
+	return fl.withRetryTime(errors.New(text), now, maxAge)
 }
 
-// clamp shortens waits beyond the longest one refresh sets, as after the clock
-// was set back.
-func (fl failure) clamp(now time.Time, maxAge time.Duration) failure {
-	if limit := now.Add(max(maxAge, maxRetryAfter)); fl.Until.After(limit) {
-		fl.Until = limit
+func (fl failure) withRetryTime(err error, now time.Time, maxAge time.Duration) error {
+	if !fl.backingOff(now, maxAge) {
+		return err
 	}
-	if limit := now.Add(maxRetryAfter); fl.RetryAfter.After(limit) {
-		fl.RetryAfter = limit
+	return fmt.Errorf("%w; retry after %s", err, ShortTime(fl.retryAt(maxAge), now))
+}
+
+// retryAt is when a run with maxAge may fetch again.
+func (fl failure) retryAt(maxAge time.Duration) time.Time {
+	if maxAge > 0 && fl.Until.After(fl.RetryAfter) {
+		return fl.Until
+	}
+	return fl.RetryAfter
+}
+
+// dropFuture clears times further ahead than refresh sets them, which were
+// recorded before the clock was set back.
+func (fl failure) dropFuture(now time.Time, maxAge time.Duration) failure {
+	now = now.Add(clockSkew)
+	if fl.Until.After(now.Add(max(maxAge, maxRetryAfter))) {
+		fl.Until = time.Time{}
+	}
+	if fl.RetryAfter.After(now.Add(maxRetryAfter)) {
+		fl.RetryAfter = time.Time{}
+	}
+	if fl.Checked.After(now) {
+		fl.Checked = time.Time{}
 	}
 	return fl
 }
@@ -491,7 +508,7 @@ func (fl failure) tokenTimedOut(now time.Time, maxAge time.Duration) failure {
 }
 
 func (fl failure) backingOff(now time.Time, maxAge time.Duration) bool {
-	return now.Before(fl.RetryAfter) || maxAge > 0 && now.Before(fl.Until)
+	return now.Before(fl.retryAt(maxAge))
 }
 
 // waiting reports whether a refresh during the backoff would only return the
@@ -524,12 +541,12 @@ func (f *Fetcher) readFailure() (failure, bool) {
 	return fl, true
 }
 
-func (f *Fetcher) writeFailure(fl failure) {
+func (f *Fetcher) writeFailure(fl failure) error {
 	if f.root == nil {
-		return
+		return nil
 	}
 	b, _ := json.Marshal(fl)
-	writeFile(f.root, filepath.Base(f.failureFile()), b)
+	return writeFile(f.root, filepath.Base(f.failureFile()), b)
 }
 
 func (f *Fetcher) clearFailure() {
@@ -545,11 +562,11 @@ func (f *Fetcher) readCache() ([]byte, time.Time, error) {
 	return readFile(f.root, filepath.Base(f.CacheFile))
 }
 
-// writeCache is best effort: a failed write only costs the next call a fetch.
-func (f *Fetcher) writeCache(body []byte) {
-	if f.root != nil {
-		writeFile(f.root, filepath.Base(f.CacheFile), body)
+func (f *Fetcher) writeCache(body []byte) error {
+	if f.root == nil {
+		return nil
 	}
+	return writeFile(f.root, filepath.Base(f.CacheFile), body)
 }
 
 func openFile(root *os.Root, name string, flag int, perm os.FileMode) (*os.File, error) {
@@ -582,18 +599,22 @@ func readFile(root *os.Root, name string) ([]byte, time.Time, error) {
 }
 
 // writeFile replaces name with a new file instead of writing through it, so a
-// symlink at name is replaced rather than followed. It reports whether it did.
-func writeFile(root *os.Root, name string, data []byte) bool {
+// symlink at name is replaced rather than followed.
+func writeFile(root *os.Root, name string, data []byte) error {
 	tmp := name + "-" + rand.Text() + ".tmp"
 	file, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return false
+		return err
 	}
-	_, werr := file.Write(data)
-	cerr := file.Close()
-	if werr != nil || cerr != nil || root.Rename(tmp, name) != nil {
+	_, err = file.Write(data)
+	if cerr := file.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = root.Rename(tmp, name)
+	}
+	if err != nil {
 		_ = root.Remove(tmp)
-		return false
 	}
-	return true
+	return err
 }
