@@ -26,9 +26,8 @@ var (
 const keychainService = "Claude Code-credentials"
 
 type Credentials struct {
-	AccessToken      string `json:"accessToken"`
-	ExpiresAt        int64  `json:"expiresAt"`
-	SubscriptionType string `json:"subscriptionType"`
+	AccessToken string `json:"accessToken"`
+	ExpiresAt   int64  `json:"expiresAt"`
 }
 
 var (
@@ -77,11 +76,42 @@ func homeRelative(dir string) bool {
 	return dir == "~" || strings.HasPrefix(dir, "~") && os.IsPathSeparator(dir[1])
 }
 
+// WorkingDirEnv tells a background refresh, which runs in another directory,
+// its caller's WorkingDir.
+const WorkingDirEnv = "CLAUDE_USAGE_WORKING_DIR"
+
+// WorkingDir is the directory a relative config directory is relative to.
+func WorkingDir() (string, error) {
+	if dir := os.Getenv(WorkingDirEnv); dir != "" {
+		return dir, nil
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	// Getwd can return a path through a symlink, and cleaning a ../ after that
+	// would lead to the wrong parent.
+	return filepath.EvalSymlinks(dir)
+}
+
 // CredentialsDir is the directory holding .credentials.json for configDir, or
-// "" for the default when the home directory is unknown.
+// "" for the default when the home directory is unknown. A relative configDir
+// is resolved here and not in ConfigDir, because its Keychain item is named
+// after it as written.
 func CredentialsDir(configDir string) string {
 	if configDir != "" {
-		return configDir
+		// On Windows this also leaves alone \dir and C:dir, which are relative
+		// to a drive.
+		if os.IsPathSeparator(configDir[0]) || filepath.VolumeName(configDir) != "" {
+			return configDir
+		}
+		wd, err := WorkingDir()
+		if err != nil {
+			return configDir
+		}
+		// Joining would clean the path, and a trailing slash names another
+		// Keychain item, which needs its own cache.
+		return wd + string(filepath.Separator) + configDir
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -102,8 +132,9 @@ func KeychainService(configDir string) string {
 }
 
 // LoadCredentials reads the login Claude Code stored for configDir (see
-// ConfigDir), falling back to the Keychain on macOS. It never refreshes the
-// token: that would rotate the refresh token out from under Claude Code.
+// ConfigDir), falling back to the Keychain on macOS when the file has no
+// usable login. It never refreshes the token: that would rotate the refresh
+// token out from under Claude Code.
 func LoadCredentials(ctx context.Context, configDir string, now time.Time) (Credentials, error) {
 	// Reading a leading ~ relative to the working directory could pick up a
 	// planted login.
@@ -123,11 +154,22 @@ func LoadCredentials(ctx context.Context, configDir string, now time.Time) (Cred
 	if dir != "" {
 		data, err = readRegular(path)
 	}
-	if errors.Is(err, os.ErrNotExist) && goos == "darwin" {
-		service := KeychainService(configDir)
-		data, err = readKeychain(ctx, service)
-		path = "the macOS Keychain (" + service + ")"
+	c, err := checkCredentials(path, data, err, now)
+	if goos != "darwin" || !errors.Is(err, ErrNoLogin) && !errors.Is(err, ErrExpired) {
+		return c, err
 	}
+	service := KeychainService(configDir)
+	data, kerr := readKeychain(ctx, service)
+	c, kerr = checkCredentials("the macOS Keychain ("+service+")", data, kerr, now)
+	// Without a login in the Keychain either, the error about the file says
+	// more. A Keychain that could not be read may hold the login in use.
+	if errors.Is(kerr, ErrNoLogin) && !errors.Is(err, os.ErrNotExist) {
+		return Credentials{}, err
+	}
+	return c, kerr
+}
+
+func checkCredentials(path string, data []byte, err error, now time.Time) (Credentials, error) {
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errNoItem) {
 		return Credentials{}, fmt.Errorf("%w: reading %s: %w (log in with `claude` first)", ErrNoLogin, path, err)
 	}

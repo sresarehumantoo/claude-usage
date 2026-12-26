@@ -29,12 +29,13 @@ type Limit struct {
 	Percent        float64    `json:"percent"`
 	PercentPrecise *float64   `json:"percent_precise"`
 	ResetsAt       *time.Time `json:"resets_at"`
-	IsActive       bool       `json:"is_active"`
 	Scope          *struct {
 		Model *struct {
 			DisplayName string `json:"display_name"`
 		} `json:"model"`
 	} `json:"scope"`
+	// Live marks a limit that did not come from the cache, which can be stale.
+	Live bool `json:"-"`
 }
 
 type ExtraUsage struct {
@@ -49,10 +50,15 @@ type Usage struct {
 	ExtraUsage *ExtraUsage `json:"extra_usage"`
 }
 
+// maxLimits is far more than the API sends, but keeps the output short
+// whatever the response holds.
+const maxLimits = 32
+
 // Parse decodes the response field by field, since the endpoint is
 // undocumented: a field of an unexpected type is dropped or defaulted, and a
-// limit without a kind or a percentage is skipped. It only fails when the body
-// is not a JSON object or has none of the fields this package knows.
+// limit without a kind or a percentage is skipped, as are those after the first
+// maxLimits. It only fails when the body is not a JSON object or has none of the
+// fields this package knows.
 func Parse(body []byte) (*Usage, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(body, &top); err != nil {
@@ -76,6 +82,9 @@ func Parse(body []byte) (*Usage, error) {
 	var entries []json.RawMessage
 	if json.Unmarshal(top["limits"], &entries) == nil {
 		for _, e := range entries {
+			if len(u.Limits) == maxLimits {
+				break
+			}
 			if l, ok := parseLimit(e); ok {
 				u.Limits = append(u.Limits, l)
 			}
@@ -91,11 +100,10 @@ func parseLimit(raw json.RawMessage) (Limit, bool) {
 	}
 	l := Limit{
 		Kind:           clean(text(m["kind"])),
-		PercentPrecise: number(m["percent_precise"]),
+		PercentPrecise: percentage(m["percent_precise"]),
 		ResetsAt:       timestamp(m["resets_at"]),
-		IsActive:       flag(m["is_active"]),
 	}
-	p := number(m["percent"])
+	p := percentage(m["percent"])
 	if l.Kind == "" || p == nil && l.PercentPrecise == nil && (!absent(m["percent"]) || !absent(m["percent_precise"])) {
 		return Limit{}, false
 	}
@@ -121,7 +129,7 @@ func parseWindow(raw json.RawMessage) *Window {
 	if json.Unmarshal(raw, &m) != nil || m == nil {
 		return nil
 	}
-	u, p := number(m["utilization"]), number(m["utilization_precise"])
+	u, p := percentage(m["utilization"]), percentage(m["utilization_precise"])
 	if u == nil && p == nil && (!absent(m["utilization"]) || !absent(m["utilization_precise"])) {
 		return nil
 	}
@@ -137,7 +145,7 @@ func parseExtraUsage(raw json.RawMessage) *ExtraUsage {
 	if json.Unmarshal(raw, &m) != nil || m == nil {
 		return nil
 	}
-	return &ExtraUsage{IsEnabled: flag(m["is_enabled"]), Utilization: number(m["utilization"])}
+	return &ExtraUsage{IsEnabled: flag(m["is_enabled"]), Utilization: percentage(m["utilization"])}
 }
 
 const maxLabel = 64
@@ -170,16 +178,23 @@ func text(raw json.RawMessage) string {
 	return s
 }
 
-func number(raw json.RawMessage) *float64 {
+// maxPercent leaves room for usage above 100%, in the five columns the
+// terminal view has for the number.
+const maxPercent = 1000
+
+func percentage(raw json.RawMessage) *float64 {
 	var f *float64
-	if json.Unmarshal(raw, &f) == nil {
-		return f
+	if json.Unmarshal(raw, &f) != nil {
+		v, err := strconv.ParseFloat(text(raw), 64)
+		if err != nil {
+			return nil
+		}
+		f = &v
 	}
-	v, err := strconv.ParseFloat(text(raw), 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+	if f == nil || math.IsNaN(*f) || *f < 0 || *f >= maxPercent {
 		return nil
 	}
-	return &v
+	return f
 }
 
 func timestamp(raw json.RawMessage) *time.Time {
