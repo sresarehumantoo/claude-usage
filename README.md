@@ -3,11 +3,13 @@
 Shows your Claude subscription usage (the 5-hour session limit, the weekly limit and any per-model weekly limits) in the terminal, in the tmux status bar while the active pane is running Claude Code, and in Claude Code's own status line or a shell prompt.
 
 ```
-Session (5h)  ████████░░░░░░░░░░░░░░░░░░░░░░  27.1%  resets in 4h11m (17:10)
-Weekly        █░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   3.6%  resets in 6d23h (Tue 15 Dec 12:00)
-Weekly Fable  ░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   0.0%  resets in 6d23h (Tue 15 Dec 12:00)
+Session (5h)  ████│███░░░░░░░░░░░░░░░░░░░░░░  27.1%  resets in 4h11m (03:36)
+Weekly        ██████│███████████░░░░░░░░░░░░  60.0%  resets in 5d13h (Thu 31 Dec 12:25)
+Weekly Fable  █░░░░░│░░░░░░░░░░░░░░░░░░░░░░░   3.6%  resets in 5d13h (Thu 31 Dec 12:25)
 Extra usage   off
 ```
+
+The `│` on a bar marks how much of that limit's window has elapsed, so a bar filled past it is being used up faster than the window passes.
 
 It uses the login Claude Code already has, and queries the same usage endpoint as Claude Code's `/usage` command. That endpoint is not a documented public API, so it may change without notice.
 
@@ -90,7 +92,7 @@ Without TPM, run the plugin script after setting `status-right`:
 run-shell /path/to/claude-usage/claude-usage.tmux
 ```
 
-The segment shows the session and weekly limits, like `5h 27% 4h10m · wk 3%`, and per-model weekly limits only if `@claude-usage-scoped` asks for them, like `5h 27% 4h10m · wk 3% · fable 62%`. It shows only while the active pane's command matches `@claude-usage-match`. It refreshes every `status-interval`, but the API is called at most once per `@claude-usage-max-age`, however many tmux clients are attached. A trailing `?` means the last fetch failed and cached data is shown. A limit that has reset since the data was fetched shows `?` in place of its percent, in the terminal too. A failed fetch is retried after `@claude-usage-max-age`, doubling after each consecutive failure up to 30 minutes, or later if the API sends `Retry-After` (at most an hour). Once a refresh finds no subscription login, the segment stays empty; run `claude-usage` in a terminal to see why. A login that is missing or could not be read (expired, or Keychain access denied) is tried again after a minute, or after `@claude-usage-max-age` if that is shorter. A Keychain prompt left unanswered for 10 seconds backs off like a failed fetch, so it does not come back every minute; a terminal run waits up to two minutes for it.
+The segment shows the session and weekly limits, like `5h 27% 4h10m · wk 3%`, and per-model weekly limits only if `@claude-usage-scoped` asks for them, like `5h 27% 4h10m · wk 3% · fable 62%`. A weekly or per-model limit also shows its reset time once it reaches `@claude-usage-crit`, like `5h 27% 4h11m · wk 100% 2d18h`. The segment shows only while the active pane's command matches `@claude-usage-match`. It refreshes every `status-interval`, but the API is called at most once per `@claude-usage-max-age`, however many tmux clients are attached. A trailing `?` means the last fetch failed and cached data is shown. A limit that has reset since the data was fetched shows `?` in place of its percent, in the terminal too. A failed fetch is retried after `@claude-usage-max-age`, doubling after each consecutive failure up to 30 minutes, or later if the API sends `Retry-After` (at most an hour). Once a refresh finds no subscription login, the segment stays empty; run `claude-usage` in a terminal to see why. A login that is missing or could not be read (expired, or Keychain access denied) is tried again after a minute, or after `@claude-usage-max-age` if that is shorter. A Keychain prompt left unanswered for 10 seconds backs off like a failed fetch, so it does not come back every minute; a terminal run waits up to two minutes for it.
 
 The plugin uses `@claude-usage-bin` if it is set. Otherwise it uses `bin/claude-usage` in the plugin directory, building or rebuilding it when Go is installed and the sources are newer, and then `claude-usage` from `PATH`. A failed build shows a message, and an earlier build is still used if there is one.
 
@@ -209,7 +211,7 @@ In `~/.claude/settings.json`:
 }
 ```
 
-For Pro, Max and Ultra subscribers, Claude Code passes the session and weekly limits to the command once the session has had a response. `--statusline` shows those, which come from the session's latest API response, and only uses the cache for what they lack: per-model limits with `--scoped`, or both limits before the first response. The line fits `COLUMNS`, less the four columns Claude Code keeps, by dropping the reset time and then limits from the end. The command cannot see the `statusLine` `padding` setting, so with padding the line may be cut off. Claude Code runs the command on events such as a new message, so to keep the reset time counting down while the session is idle, add `"refreshInterval": 60`.
+For Pro, Max and Ultra subscribers, Claude Code passes the session and weekly limits to the command once the session has had a response. `--statusline` shows those, which come from the session's latest API response, and only uses the cache for what they lack: per-model limits with `--scoped`, or both limits before the first response. The line fits `COLUMNS`, less the four columns Claude Code keeps, by dropping the reset times and then limits from the end. The command cannot see the `statusLine` `padding` setting, so with padding the line may be cut off. Claude Code runs the command on events such as a new message, so to keep the reset times counting down while the session is idle, add `"refreshInterval": 60`.
 
 ## Troubleshooting
 

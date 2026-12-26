@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -120,20 +121,20 @@ func TestTmuxScoped(t *testing.T) {
 		want   string
 	}{
 		{"off hides critical", body(wk, scopedLimit("Fable", "90", reset)), ScopedOff, "#[fg=d]wk #[fg=g]4%"},
-		{"always shows low, never a reset time", body(wk, scopedLimit("Fable", "12", reset)), ScopedAlways,
+		{"always shows low without a reset time", body(wk, scopedLimit("Fable", "12", reset)), ScopedAlways,
 			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=g]12%"},
 		{"warn hides below threshold", body(wk, scopedLimit("Fable", "49", `,"percent_precise":49.9`+reset)), ScopedWarn,
 			"#[fg=d]wk #[fg=g]4%"},
 		{"warn shows at threshold", body(wk, scopedLimit("Fable", "50", reset)), ScopedWarn,
 			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=y]50%"},
 		{"warn shows critical", body(wk, scopedLimit("Opus", "85", reset)), ScopedWarn,
-			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]opus #[fg=r]85%"},
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]opus #[fg=r]85% #[fg=d]6d23h"},
 		{"always without scoped limits", body(wk), ScopedAlways, "#[fg=d]wk #[fg=g]4%"},
 		{"warn without scoped limits", body(wk), ScopedWarn, "#[fg=d]wk #[fg=g]4%"},
 		{"always multiple", body(wk, scopedLimit("Opus", "30", reset), scopedLimit("Fable", "85", reset)), ScopedAlways,
-			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]opus #[fg=g]30% #[fg=d]· #[fg=d]fable #[fg=r]85%"},
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]opus #[fg=g]30% #[fg=d]· #[fg=d]fable #[fg=r]85% #[fg=d]6d23h"},
 		{"warn multiple", body(wk, scopedLimit("Opus", "30", reset), scopedLimit("Fable", "85", reset)), ScopedWarn,
-			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=r]85%"},
+			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]fable #[fg=r]85% #[fg=d]6d23h"},
 		{"no reset time or name", body(wk, `{"kind":"weekly_scoped","percent":7}`), ScopedAlways,
 			"#[fg=d]wk #[fg=g]4% #[fg=d]· #[fg=d]scoped #[fg=g]7%"},
 		{"scoped only", body(scopedLimit("Fable", "60", "")), ScopedWarn, "#[fg=d]fable #[fg=y]60%"},
@@ -179,8 +180,51 @@ func TestTerminal(t *testing.T) {
 	if strings.Contains(buf.String(), "\x1b[") {
 		t.Error("escape codes with color off")
 	}
-	if n := strings.Count(lines[0], "█"); n != 8 {
-		t.Errorf("session bar has %d filled cells, want 8", n)
+	if want := "  █████│██" + strings.Repeat("░", 22) + "  27.4%"; !strings.Contains(lines[0], want) {
+		t.Errorf("session line %q lacks %q, 8 filled cells with a tick", lines[0], want)
+	}
+}
+
+func TestTerminalTick(t *testing.T) {
+	full, empty := func(n int) string { return strings.Repeat("█", n) }, func(n int) string { return strings.Repeat("░", n) }
+	limit := func(kind, percent, resetsAt string) string {
+		return `{"kind":"` + kind + `","percent":` + percent + `,"resets_at":"` + resetsAt + `"}`
+	}
+	for _, tt := range []struct{ name, limit, want string }{
+		{"in the filled part", limit("weekly_all", "60", "2026-12-14T07:00:00Z"), full(6) + "│" + full(11) + empty(12)},
+		{"in the empty part", limit("weekly_all", "10", "2026-12-12T06:00:00Z"), full(3) + empty(12) + "│" + empty(14)},
+		{"in the last filled cell", limit("session", "50", "2026-12-08T20:35:00Z"), full(14) + "│" + empty(15)},
+		{"in the first empty cell", limit("session", "50", "2026-12-08T20:30:00Z"), full(15) + "│" + empty(14)},
+		{"per-model limit", limit("weekly_scoped", "0", "2026-12-12T06:00:00Z"), empty(15) + "│" + empty(14)},
+		{"full bar", limit("session", "130", "2026-12-08T20:30:00Z"), full(15) + "│" + full(14)},
+		{"window just started", limit("session", "0", "2026-12-08T23:00:00Z"), "│" + empty(29)},
+		{"window about to end", limit("weekly_all", "100", "2026-12-08T18:00:00.000000001Z"), full(29) + "│"},
+		{"before the window", limit("session", "50", "2026-12-08T23:00:01Z"), full(15) + empty(15)},
+		{"expired", limit("session", "50", "2026-12-08T18:00:00Z"), empty(30)},
+		{"no reset time", `{"kind":"session","percent":50}`, full(15) + empty(15)},
+		{"unknown kind", limit("monthly", "50", "2026-12-08T20:30:00Z"), full(15) + empty(15)},
+	} {
+		u := parse(t, `{"limits":[`+tt.limit+`]}`)
+		for _, color := range []bool{false, true} {
+			var buf bytes.Buffer
+			Terminal(&buf, u, Thresholds{50, 80}, color, 0, now)
+			if !slices.Contains(strings.Fields(stripANSI(buf.String())), tt.want) {
+				t.Errorf("%s, color %v: got %q, want %q", tt.name, color, buf.String(), tt.want)
+			}
+		}
+	}
+}
+
+func TestTerminalTickColors(t *testing.T) {
+	for percent, want := range map[string]string{
+		"60": "\x1b[33m" + strings.Repeat("█", 15) + "\x1b[0m\x1b[33;7m│\x1b[0m\x1b[33m██\x1b[0m",
+		"10": "\x1b[2m" + strings.Repeat("░", 12) + "\x1b[0m│\x1b[2m" + strings.Repeat("░", 14) + "\x1b[0m",
+	} {
+		var buf bytes.Buffer
+		Terminal(&buf, parse(t, `{"limits":[{"kind":"session","percent":`+percent+`,"resets_at":"2026-12-08T20:30:00Z"}]}`), Thresholds{50, 80}, true, 0, now)
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("%s%%: %q lacks %q", percent, buf.String(), want)
+		}
 	}
 }
 
@@ -209,7 +253,7 @@ func TestTerminalWidth(t *testing.T) {
 			if n := utf8.RuneCountInString(line); n > c.cols {
 				t.Errorf("%d columns: %d wide: %q", c.cols, n, line)
 			}
-			if n := strings.Count(line, "█") + strings.Count(line, "░"); n != c.bar {
+			if n := strings.Count(line, "█") + strings.Count(line, "░") + strings.Count(line, "│"); n != c.bar {
 				t.Errorf("%d columns: bar of %d, want %d: %q", c.cols, n, c.bar, line)
 			}
 			if _, reset, _ := strings.Cut(line, "resets"); strings.Contains(reset, "(") != c.dates {
@@ -314,7 +358,7 @@ func TestLine(t *testing.T) {
 		want   string
 	}{
 		{"off", sample, ScopedOff, false, "5h 27% 4h10m · wk 3%"},
-		{"scoped warn", sample, ScopedWarn, false, "5h 27% 4h10m · wk 3% · fable 90%"},
+		{"scoped warn", sample, ScopedWarn, false, "5h 27% 4h10m · wk 3% · fable 90% 6d23h"},
 		{"stale", sample, ScopedOff, true, "5h 27% 4h10m · wk 3% ?"},
 		{"empty", `{"limits":[]}`, ScopedOff, true, ""},
 		{"only hidden scoped", `{"limits":[{"kind":"weekly_scoped","percent":10}]}`, ScopedWarn, false, ""},
@@ -325,6 +369,35 @@ func TestLine(t *testing.T) {
 				t.Errorf("got  %q\nwant %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestCriticalLimitsShowTheirResetTime(t *testing.T) {
+	const (
+		session = `{"kind":"session","percent":27,"resets_at":"2026-12-08T22:11:00Z"}`
+		in      = `,"resets_at":"2026-12-11T12:00:00Z"}`
+		past    = `,"resets_at":"2026-12-08T17:00:00Z"}`
+		fable   = `{"kind":"weekly_scoped","scope":{"model":{"display_name":"Fable"}},"percent":`
+		weekly  = `{"kind":"weekly_all","percent":`
+	)
+	for _, tt := range []struct{ limits, want, tmux string }{
+		{session + "," + weekly + "100" + in, "5h 27% 4h11m · wk 100% 2d18h",
+			"#[fg=d]5h #[fg=g]27% #[fg=d]4h11m #[fg=d]· #[fg=d]wk #[fg=r]100% #[fg=d]2d18h#[fg=default]"},
+		{weekly + "80" + in, "wk 80% 2d18h", "#[fg=d]wk #[fg=r]80% #[fg=d]2d18h#[fg=default]"},
+		{weekly + "79.9" + in, "wk 79%", "#[fg=d]wk #[fg=y]79%#[fg=default]"},
+		{weekly + "100}", "wk 100%", "#[fg=d]wk #[fg=r]100%#[fg=default]"},
+		{weekly + "100" + past, "wk ?", "#[fg=d]wk ?#[fg=default]"},
+		{fable + "85" + in, "fable 85% 2d18h", "#[fg=d]fable #[fg=r]85% #[fg=d]2d18h#[fg=default]"},
+		{fable + "85" + past, "fable ?", "#[fg=d]fable ?#[fg=default]"},
+	} {
+		u := parse(t, `{"limits":[`+tt.limits+`]}`)
+		if got := Line(u, Thresholds{50, 80}, ScopedAlways, false, false, 0, now); got != tt.want {
+			t.Errorf("Line: got %q, want %q", got, tt.want)
+		}
+		c := TmuxColors{Levels: [3]string{"g", "y", "r"}, Dim: "d"}
+		if got := Tmux(u, Thresholds{50, 80}, c, ScopedAlways, false, now); got != tt.tmux {
+			t.Errorf("Tmux: got %q, want %q", got, tt.tmux)
+		}
 	}
 }
 
@@ -343,9 +416,9 @@ func TestLineColors(t *testing.T) {
 func TestLineWidth(t *testing.T) {
 	u := parse(t, sample)
 	for cols, want := range map[int]string{
-		0:  "5h 27% 4h10m · wk 3% · fable 90% ?",
-		34: "5h 27% 4h10m · wk 3% · fable 90% ?",
-		33: "5h 27% · wk 3% · fable 90% ?",
+		0:  "5h 27% 4h10m · wk 3% · fable 90% 6d23h ?",
+		40: "5h 27% 4h10m · wk 3% · fable 90% 6d23h ?",
+		39: "5h 27% · wk 3% · fable 90% ?",
 		28: "5h 27% · wk 3% · fable 90% ?",
 		27: "5h 27% · wk 3% ?",
 		16: "5h 27% · wk 3% ?",
