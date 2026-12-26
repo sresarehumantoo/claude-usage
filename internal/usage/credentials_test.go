@@ -319,3 +319,53 @@ func TestLoadCredentialsWithoutHome(t *testing.T) {
 		t.Errorf("got %q, %v; want the default Keychain item", c.AccessToken, err)
 	}
 }
+
+func TestLoadCredentialsKeychainAfterUnusableFile(t *testing.T) {
+	oldGOOS, oldRead := goos, readKeychain
+	t.Cleanup(func() { goos, readKeychain = oldGOOS, oldRead })
+	const (
+		valid    = `{"claudeAiOauth":{"accessToken":"file"}}`
+		expired  = `{"claudeAiOauth":{"accessToken":"file","expiresAt":1}}`
+		noLogin  = `{"mcpOAuth":{}}`
+		keychain = `{"claudeAiOauth":{"accessToken":"keychain"}}`
+	)
+	denied := errors.New("exit status 51")
+	unwanted := errors.New("the Keychain was read")
+	for _, tt := range []struct {
+		name, goos, file string
+		item             string
+		itemErr          error
+		want, wantErr    string
+	}{
+		{"valid file", "darwin", valid, "", unwanted, "file", ""},
+		{"malformed file", "darwin", "{", "", unwanted, "", "unexpected end of JSON input"},
+		{"expired file on Linux", "linux", expired, "", unwanted, "", ErrExpired.Error()},
+		{"expired file", "darwin", expired, keychain, nil, "keychain", ""},
+		{"file without login", "darwin", noLogin, keychain, nil, "keychain", ""},
+		{"expired file, no item", "darwin", expired, "", errNoItem, "", ErrExpired.Error()},
+		{"expired file, item without login", "darwin", expired, noLogin, nil, "", ErrExpired.Error()},
+		{"expired file, Keychain denied", "darwin", expired, "", denied, "", denied.Error()},
+		{"file without login, no item", "darwin", noLogin, "", errNoItem, "", "API key users have no plan limits"},
+		{"file without login, expired item", "darwin", noLogin, expired, nil, "", ErrExpired.Error()},
+		{"file without login, Keychain denied", "darwin", noLogin, "", denied, "", denied.Error()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			goos = tt.goos
+			readKeychain = func(context.Context, string) ([]byte, error) { return []byte(tt.item), tt.itemErr }
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(tt.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := LoadCredentials(context.Background(), dir, time.Now())
+			if c.AccessToken != tt.want {
+				t.Errorf("token = %q, want %q", c.AccessToken, tt.want)
+			}
+			if (err != nil) != (tt.wantErr != "") || err != nil && !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want %q", err, tt.wantErr)
+			}
+			if tt.itemErr == denied && errors.Is(err, ErrNoLogin) {
+				t.Error("an unreadable Keychain counts as no login")
+			}
+		})
+	}
+}
