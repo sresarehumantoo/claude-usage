@@ -62,7 +62,7 @@ In order, it uses:
 
 1. `CLAUDE_CODE_OAUTH_TOKEN`, if set and `--config-dir` is not.
 2. `.credentials.json` in the config directory: `--config-dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude` (Linux and Windows, and macOS if present).
-3. On macOS, the Keychain item Claude Code stores its login in: `Claude Code-credentials`, or with a config directory set, `Claude Code-credentials-` followed by the first 8 hex digits of the SHA-256 of that directory as written (Claude Code also normalizes it to Unicode NFC, which claude-usage does not, so a path with decomposed accented characters names a different item). macOS may ask once to allow access.
+3. On macOS, if that file is missing, has expired or holds no subscription login, the Keychain item Claude Code stores its login in: `Claude Code-credentials`, or with a config directory set, `Claude Code-credentials-` followed by the first 8 hex digits of the SHA-256 of that directory as written (Claude Code also normalizes it to Unicode NFC, which claude-usage does not, so a path with decomposed accented characters names a different item). macOS may ask once to allow access.
 
 `--config-dir` stands in for `CLAUDE_CONFIG_DIR`, for when the environment is not the one Claude Code ran with (as in tmux). A leading `~` is expanded. On macOS the Keychain item depends on the exact spelling, so use the path `CLAUDE_CONFIG_DIR` held when you logged in, after shell expansion: a trailing slash names a different item, and so does `~/.claude` for a login made without `CLAUDE_CONFIG_DIR`.
 
@@ -70,9 +70,9 @@ Under WSL, if Claude Code runs on the Windows side, point claude-usage at its lo
 
 It never refreshes the token itself, because that would rotate the refresh token and log Claude Code out. If the token has expired, start `claude` once. API key logins have no plan limits, so there is nothing to show.
 
-Responses are cached in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS, `%LocalAppData%\claude-usage` on Windows), one cache per config directory, or per token with `CLAUDE_CODE_OAUTH_TOKEN`. The cache follows the directory, not the login in it: after logging in to another account in the same directory, the previous account's numbers can still be shown for up to `--max-age`, and as stale data while fetches fail. When a fetch fails, the last cached response is shown if it is less than a day old, and a note on stderr gives its age and the error. With `--json` that note is the only sign of stale data: stdout is still the cached response and the exit code is 0. A run that finds no subscription login, that is when the credentials file or Keychain item is missing or holds none, shows nothing cached. But a run only looks for the login when it is about to call the API, so after a logout cached data is still shown while it is younger than `--max-age` and during the backoff after an outage or rate limit. `--line` and `--statusline` leave that to their background refresh, so they show it until the refresh has found the login gone.
+Responses are cached in the user cache directory (`~/.cache/claude-usage` on Linux, `~/Library/Caches/claude-usage` on macOS, `%LocalAppData%\claude-usage` on Windows), one cache per config directory, or per token with `CLAUDE_CODE_OAUTH_TOKEN`. The cache follows the directory, not the login in it: after logging in to another account in the same directory, the previous account's numbers can still be shown for up to `--max-age`, and as stale data while fetches fail. When a fetch fails, the last cached response is shown if it is less than a day old, and a note on stderr gives its age and the error. With `--json` that note is the only sign of stale data: stdout is still the cached response and the exit code is 0. A run that finds no subscription login, that is when neither the credentials file nor, on macOS, the Keychain item holds one, shows nothing cached. But a run only looks for the login when it is about to call the API, so after a logout cached data is still shown while it is younger than `--max-age` and during the backoff after an outage or rate limit. `--line` and `--statusline` leave that to their background refresh, so they show it until the refresh has found the login gone.
 
-Without a user cache directory (when `HOME` is unset, as under cron or `env -i`), nothing is cached. Nor is anything cached when the `claude-usage` cache directory is a symlink, or on Linux and macOS when it belongs to another user or can be written by other users; Windows has no such check and relies on `%LocalAppData%` being private to the user. The cache is what throttles runs with a nonzero `--max-age`, so without it they don't call the API at all: the tmux segment and `--line` stay empty, and `--statusline` shows only what Claude Code passes it; a plain terminal run still calls it, and says on stderr why nothing was cached.
+Without a user cache directory (when `HOME` is unset, as under cron or `env -i`), nothing is cached. Nor is anything cached when the `claude-usage` cache directory is a symlink, or on Linux and macOS when it belongs to another user or can be written by other users; Windows has no such check and relies on `%LocalAppData%` being private to the user. The cache is what throttles runs with a nonzero `--max-age`, so without it they don't call the API at all: the tmux segment and `--line` stay empty, and `--statusline` shows only what Claude Code passes it; a plain terminal run still calls it, and says on stderr why nothing was cached. When the directory cannot be written to, as on a full disk, runs with a nonzero `--max-age` don't call the API either, but still show what is cached.
 
 ## tmux plugin
 
@@ -113,10 +113,10 @@ tmux runs the segment with its global environment, not the pane's, so a `CLAUDE_
 
 When Claude Code runs over ssh, mosh or similar, the pane's command is `ssh`, and the usage that matters is that of the remote login. tmux cannot see either, so whatever opens the connection marks the pane, and a command you choose fetches the usage:
 
-- `@claude-usage-source`, a pane option, says the pane is showing a remote session. Its value, at most 128 letters, digits and `._@:/+=-`, is yours to define, for example the host.
+- `@claude-usage-source`, a pane option, says the pane is showing a remote session. Its value, at most 128 letters, digits and `._@:/+=-`, is yours to define, for example the host. Set on a window or a session, or globally, it applies to all panes there without a value of their own.
 - `@claude-usage-source-command` runs with `sh` and that value as `$1`, and prints the usage JSON, which `claude-usage --json` prints on the remote.
 
-While the pane option is set, the segment shows whatever the pane's command is, with that command's data, cached and backed off like the API, one cache per value. While it is unset, the segment works as before. The command's stdin is empty, so use a login that does not prompt, and keep `--max-age` off on the remote side: the local cache already limits how often the command runs.
+While the pane option is set, the segment shows whatever the pane's command is, with that command's data, cached and backed off like the API, one cache per value. While it is unset, the segment works as before. The command runs without a terminal and with an empty stdin, so use a login that does not prompt, and keep `--max-age` off on the remote side: the local cache already limits how often the command runs.
 
 With claude-usage installed on the remote:
 
@@ -168,6 +168,8 @@ format = '$output '
 ```
 
 Bars that do not read ANSI colors, such as waybar, polybar and i3blocks, can run `NO_COLOR=1 claude-usage --line`.
+
+The command given with `--source-command` to `--line` or `--statusline` runs in the cache directory, so a script needs an absolute path there.
 
 ### Claude Code status line
 

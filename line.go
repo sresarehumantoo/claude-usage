@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -14,17 +15,19 @@ import (
 
 var stdin io.Reader = os.Stdin
 
-// startRefresh runs claude-usage with args in the background and does not
-// wait for it.
-var startRefresh = func(args []string) error {
+// startRefresh runs claude-usage with args in the background, in dir, and does
+// not wait for it.
+var startRefresh = func(dir string, args []string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	cmd := exec.Command(exe, args...)
 	cmd.SysProcAttr = detached()
-	// The caller's directory may be one the user wants to unmount or delete.
-	cmd.Dir = os.TempDir()
+	cmd.Dir = dir
+	if wd, err := usage.WorkingDir(); err == nil {
+		cmd.Env = append(cmd.Environ(), usage.WorkingDirEnv+"="+wd)
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -39,7 +42,9 @@ func refreshInBackground(f *usage.Fetcher, maxAge time.Duration, account []strin
 		return
 	}
 	args := append([]string{"--refresh", "--max-age", maxAge.String()}, account...)
-	if startRefresh(args) != nil {
+	// The caller's directory can be any the user visits, and may be one to
+	// unmount or delete. ClaimRefresh checked that this one is private.
+	if startRefresh(filepath.Dir(f.CacheFile), args) != nil {
 		f.ReleaseRefresh()
 	}
 }
@@ -53,7 +58,7 @@ func (w *rateWindow) limit(kind string) (usage.Limit, bool) {
 	if w == nil || w.UsedPercentage == nil {
 		return usage.Limit{}, false
 	}
-	l := usage.Limit{Kind: kind, Percent: *w.UsedPercentage}
+	l := usage.Limit{Kind: kind, Percent: *w.UsedPercentage, Live: true}
 	if w.ResetsAt != nil {
 		t := time.Unix(int64(*w.ResetsAt), 0)
 		l.ResetsAt = &t

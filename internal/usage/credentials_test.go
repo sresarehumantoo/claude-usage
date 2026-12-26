@@ -164,6 +164,49 @@ func TestCredentialsDirDefault(t *testing.T) {
 	}
 }
 
+func TestCredentialsDirRelative(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	t.Chdir(dir)
+	want := map[string]string{}
+	for _, rel := range []string{"work", "work/", "../work"} {
+		want[rel] = dir + string(filepath.Separator) + rel
+		if got := CredentialsDir(rel); got != want[rel] {
+			t.Errorf("CredentialsDir(%q) = %q, want %q", rel, got, want[rel])
+		}
+	}
+	t.Setenv(WorkingDirEnv, dir)
+	t.Chdir(other)
+	for rel, want := range want {
+		if got := CredentialsDir(rel); got != want {
+			t.Errorf("in a refresh, CredentialsDir(%q) = %q, want %q", rel, got, want)
+		}
+	}
+}
+
+func TestCredentialsDirRelativeThroughSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need a privilege on Windows")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "a", "b"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("a", "b"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a", ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(dir, "link"))
+	if c, err := LoadCredentials(context.Background(), "..", time.Now()); err != nil || c.AccessToken != "tok" {
+		t.Errorf("got %q, %v, want the login in the real parent directory", c.AccessToken, err)
+	}
+}
+
 // The hashes were computed with sha256sum, independently of the code.
 func TestKeychainService(t *testing.T) {
 	tests := []struct{ dir, want string }{
@@ -211,6 +254,14 @@ func TestLoadCredentialsKeychainService(t *testing.T) {
 	}
 	if want := KeychainService(dir); asked != want {
 		t.Errorf("asked for %q, want %q", asked, want)
+	}
+
+	t.Chdir(dir)
+	if _, err := LoadCredentials(context.Background(), "work", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if want := KeychainService("work"); asked != want {
+		t.Errorf("relative dir asked for %q, want %q", asked, want)
 	}
 
 	home := t.TempDir()
@@ -266,5 +317,55 @@ func TestLoadCredentialsWithoutHome(t *testing.T) {
 	goos = "darwin"
 	if c, err := LoadCredentials(context.Background(), "", time.Now()); err != nil || c.AccessToken != "tok" {
 		t.Errorf("got %q, %v; want the default Keychain item", c.AccessToken, err)
+	}
+}
+
+func TestLoadCredentialsKeychainAfterUnusableFile(t *testing.T) {
+	oldGOOS, oldRead := goos, readKeychain
+	t.Cleanup(func() { goos, readKeychain = oldGOOS, oldRead })
+	const (
+		valid    = `{"claudeAiOauth":{"accessToken":"file"}}`
+		expired  = `{"claudeAiOauth":{"accessToken":"file","expiresAt":1}}`
+		noLogin  = `{"mcpOAuth":{}}`
+		keychain = `{"claudeAiOauth":{"accessToken":"keychain"}}`
+	)
+	denied := errors.New("exit status 51")
+	unwanted := errors.New("the Keychain was read")
+	for _, tt := range []struct {
+		name, goos, file string
+		item             string
+		itemErr          error
+		want, wantErr    string
+	}{
+		{"valid file", "darwin", valid, "", unwanted, "file", ""},
+		{"malformed file", "darwin", "{", "", unwanted, "", "unexpected end of JSON input"},
+		{"expired file on Linux", "linux", expired, "", unwanted, "", ErrExpired.Error()},
+		{"expired file", "darwin", expired, keychain, nil, "keychain", ""},
+		{"file without login", "darwin", noLogin, keychain, nil, "keychain", ""},
+		{"expired file, no item", "darwin", expired, "", errNoItem, "", ErrExpired.Error()},
+		{"expired file, item without login", "darwin", expired, noLogin, nil, "", ErrExpired.Error()},
+		{"expired file, Keychain denied", "darwin", expired, "", denied, "", denied.Error()},
+		{"file without login, no item", "darwin", noLogin, "", errNoItem, "", "API key users have no plan limits"},
+		{"file without login, expired item", "darwin", noLogin, expired, nil, "", ErrExpired.Error()},
+		{"file without login, Keychain denied", "darwin", noLogin, "", denied, "", denied.Error()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			goos = tt.goos
+			readKeychain = func(context.Context, string) ([]byte, error) { return []byte(tt.item), tt.itemErr }
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, ".credentials.json"), []byte(tt.file), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			c, err := LoadCredentials(context.Background(), dir, time.Now())
+			if c.AccessToken != tt.want {
+				t.Errorf("token = %q, want %q", c.AccessToken, tt.want)
+			}
+			if (err != nil) != (tt.wantErr != "") || err != nil && !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("err = %v, want %q", err, tt.wantErr)
+			}
+			if tt.itemErr == denied && errors.Is(err, ErrNoLogin) {
+				t.Error("an unreadable Keychain counts as no login")
+			}
+		})
 	}
 }
