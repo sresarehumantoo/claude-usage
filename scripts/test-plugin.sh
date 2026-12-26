@@ -254,8 +254,9 @@ t set-option -p @claude-usage-source "x;\$(touch $tmp/pwned-17) #(touch $tmp/pwn
 expect_argv "[$plugin/bin/claude-usage]${defaults}[--source-command][$source_cmd][--pane][$pane_id]"
 expect_status 'SEG END'
 t set-option -pu @claude-usage-source
-: >"$tmp/argv"
 expect_status END
+sleep 0.2
+: >"$tmp/argv"
 expect_no_job
 
 start 'failed rebuild'
