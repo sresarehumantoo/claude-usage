@@ -56,9 +56,10 @@ const maxLimits = 32
 
 // Parse decodes the response field by field, since the endpoint is
 // undocumented: a field of an unexpected type is dropped or defaulted, and a
-// limit without a kind or a percentage is skipped, as are those after the first
-// maxLimits. It only fails when the body is not a JSON object or has none of the
-// fields this package knows.
+// limit without a kind or with an unreadable percentage is skipped, as are those
+// after the first maxLimits, while a missing or null percentage counts as 0%. It
+// only fails when the body is not a JSON object or has none of the fields this
+// package knows.
 func Parse(body []byte) (*Usage, error) {
 	var top map[string]json.RawMessage
 	if err := json.Unmarshal(body, &top); err != nil {
