@@ -76,11 +76,42 @@ func homeRelative(dir string) bool {
 	return dir == "~" || strings.HasPrefix(dir, "~") && os.IsPathSeparator(dir[1])
 }
 
+// WorkingDirEnv tells a background refresh, which runs in another directory,
+// its caller's WorkingDir.
+const WorkingDirEnv = "CLAUDE_USAGE_WORKING_DIR"
+
+// WorkingDir is the directory a relative config directory is relative to.
+func WorkingDir() (string, error) {
+	if dir := os.Getenv(WorkingDirEnv); dir != "" {
+		return dir, nil
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	// Getwd can return a path through a symlink, and cleaning a ../ after that
+	// would lead to the wrong parent.
+	return filepath.EvalSymlinks(dir)
+}
+
 // CredentialsDir is the directory holding .credentials.json for configDir, or
-// "" for the default when the home directory is unknown.
+// "" for the default when the home directory is unknown. A relative configDir
+// is resolved here and not in ConfigDir, because its Keychain item is named
+// after it as written.
 func CredentialsDir(configDir string) string {
 	if configDir != "" {
-		return configDir
+		// On Windows this also leaves alone \dir and C:dir, which are relative
+		// to a drive.
+		if os.IsPathSeparator(configDir[0]) || filepath.VolumeName(configDir) != "" {
+			return configDir
+		}
+		wd, err := WorkingDir()
+		if err != nil {
+			return configDir
+		}
+		// Joining would clean the path, and a trailing slash names another
+		// Keychain item, which needs its own cache.
+		return wd + string(filepath.Separator) + configDir
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

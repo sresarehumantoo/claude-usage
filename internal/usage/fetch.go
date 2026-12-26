@@ -20,6 +20,9 @@ const DefaultURL = "https://api.anthropic.com/api/oauth/usage"
 
 const maxBody = 1 << 20
 
+// MaxSource is the most output accepted from a Source.
+const MaxSource = maxBody
+
 var errNoCacheDir = errors.New("no user cache directory")
 
 type Fetcher struct {

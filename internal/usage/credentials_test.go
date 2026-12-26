@@ -164,6 +164,49 @@ func TestCredentialsDirDefault(t *testing.T) {
 	}
 }
 
+func TestCredentialsDirRelative(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := t.TempDir()
+	t.Chdir(dir)
+	want := map[string]string{}
+	for _, rel := range []string{"work", "work/", "../work"} {
+		want[rel] = dir + string(filepath.Separator) + rel
+		if got := CredentialsDir(rel); got != want[rel] {
+			t.Errorf("CredentialsDir(%q) = %q, want %q", rel, got, want[rel])
+		}
+	}
+	t.Setenv(WorkingDirEnv, dir)
+	t.Chdir(other)
+	for rel, want := range want {
+		if got := CredentialsDir(rel); got != want {
+			t.Errorf("in a refresh, CredentialsDir(%q) = %q, want %q", rel, got, want)
+		}
+	}
+}
+
+func TestCredentialsDirRelativeThroughSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need a privilege on Windows")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "a", "b"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("a", "b"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "a", ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(filepath.Join(dir, "link"))
+	if c, err := LoadCredentials(context.Background(), "..", time.Now()); err != nil || c.AccessToken != "tok" {
+		t.Errorf("got %q, %v, want the login in the real parent directory", c.AccessToken, err)
+	}
+}
+
 // The hashes were computed with sha256sum, independently of the code.
 func TestKeychainService(t *testing.T) {
 	tests := []struct{ dir, want string }{
@@ -211,6 +254,14 @@ func TestLoadCredentialsKeychainService(t *testing.T) {
 	}
 	if want := KeychainService(dir); asked != want {
 		t.Errorf("asked for %q, want %q", asked, want)
+	}
+
+	t.Chdir(dir)
+	if _, err := LoadCredentials(context.Background(), "work", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if want := KeychainService("work"); asked != want {
+		t.Errorf("relative dir asked for %q, want %q", asked, want)
 	}
 
 	home := t.TempDir()
