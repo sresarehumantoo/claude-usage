@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -49,7 +50,7 @@ type Snapshot struct {
 	Body      []byte
 	FetchedAt time.Time
 	// Stale is set when Get's fetch failed and Body came from an older cache,
-	// or when Cached found the cache older than its max age.
+	// or when Cached found the cache no longer fresh.
 	Stale bool
 	// CacheErr says why the cache directory was not used.
 	CacheErr error
@@ -69,14 +70,16 @@ func CacheFile(key string) string {
 	return filepath.Join(dir, "claude-usage", "usage-"+hex.EncodeToString(sum[:6])+".json")
 }
 
-// Get returns the usage body, from the cache when it is younger than maxAge.
+// Get returns the usage body, from the cache when it is younger than maxAge
+// and none of its limits has reset since.
 // With maxAge set it needs a cache it can write to, and fails without one.
 // When a fetch fails but a cache exists, it returns the stale snapshot along
 // with the fetch error, unless the error is ErrNoLogin or the cache is older
 // than maxStale. A failed request is not retried before the time the
 // server sent in Retry-After. With maxAge set, it is also not retried for
 // maxAge, doubling with each consecutive failure up to maxBackoff, so a status
-// line redrawing every few seconds cannot keep a rate limit tripped.
+// line redrawing every few seconds cannot keep a rate limit tripped. A request
+// that got no response only waits for unreachableRetry.
 func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
 	g := *f
 	cacheErr := errNoCacheDir
@@ -115,7 +118,7 @@ func (e cleanError) Unwrap() error { return e.err }
 
 func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
 	cached, cachedAt, cacheErr := f.readCache()
-	if cacheErr == nil && fresh(cachedAt, maxAge) {
+	if cacheErr == nil && fresh(cached, cachedAt, maxAge) {
 		return Snapshot{Body: cached, FetchedAt: cachedAt}, nil
 	}
 
@@ -124,7 +127,7 @@ func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 		defer unlock()
 		// Another process may have fetched while this one waited for the lock.
 		cached, cachedAt, cacheErr = f.readCache()
-		if cacheErr == nil && fresh(cachedAt, maxAge) {
+		if cacheErr == nil && fresh(cached, cachedAt, maxAge) {
 			return Snapshot{Body: cached, FetchedAt: cachedAt}, nil
 		}
 		var body []byte
@@ -142,16 +145,28 @@ func (f *Fetcher) get(ctx context.Context, maxAge time.Duration) (Snapshot, erro
 
 // fresh treats a cache from the future as stale, since its age is unknown,
 // but allows clockSkew because file times can run slightly ahead of time.Now.
-func fresh(cachedAt time.Time, maxAge time.Duration) bool {
-	age := time.Since(cachedAt)
-	return age > -clockSkew && age < maxAge
+// A cache with a limit that has reset since is stale at any age.
+func fresh(cached []byte, cachedAt time.Time, maxAge time.Duration) bool {
+	now := time.Now()
+	age := now.Sub(cachedAt)
+	return age > -clockSkew && age < maxAge && !resetSince(cached, cachedAt, now)
+}
+
+// resetSince leaves out limits that had already reset when they were fetched,
+// since fetching again right away would likely return the same.
+func resetSince(cached []byte, cachedAt, now time.Time) bool {
+	u, err := Parse(cached)
+	if err != nil {
+		return false
+	}
+	return slices.ContainsFunc(u.AllLimits(), func(l Limit) bool { return l.Expired(now) && !l.Expired(cachedAt) })
 }
 
 const clockSkew = time.Second
 
 // Cached returns the cached response without fetching, with Stale set when
-// it is not younger than maxAge. Like Get, it shows nothing older than
-// maxStale or after the login was found gone.
+// it is not younger than maxAge or a limit in it has reset since. Like Get, it
+// shows nothing older than maxStale or after the login was found gone.
 func (f *Fetcher) Cached(maxAge time.Duration) (Snapshot, error) {
 	if f.CacheFile == "" {
 		return Snapshot{}, errNoCacheDir
@@ -172,7 +187,7 @@ func (f *Fetcher) Cached(maxAge time.Duration) (Snapshot, error) {
 	if fl, ok := g.readFailure(); ok && fl.NoLogin {
 		return Snapshot{}, ErrNoLogin
 	}
-	return Snapshot{Body: body, FetchedAt: at, Stale: !fresh(at, maxAge)}, nil
+	return Snapshot{Body: body, FetchedAt: at, Stale: !fresh(body, at, maxAge)}, nil
 }
 
 func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, error) {
@@ -234,7 +249,11 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	if retryAfter > 0 {
 		next.RetryAfter = now.Add(retryAfter)
 	}
-	if maxAge > 0 {
+	switch {
+	case maxAge > 0 && status == 0 && f.Source == nil:
+		// Keeping the count lets the backoff of a rate limit go on afterwards.
+		next.Until = now.Add(min(maxAge, unreachableRetry))
+	case maxAge > 0:
 		next.Count++
 		next.Until = now.Add(max(backoff(maxAge, next.Count), retryAfter))
 	}
@@ -265,6 +284,10 @@ const maxStale = 24 * time.Hour
 // tokenRetry is how long runs with a max age wait after failing to load the
 // token. It is short, so that logging in shows up soon.
 const tokenRetry = time.Minute
+
+// unreachableRetry is how long runs with a max age wait after a request that
+// got no response. It is short, so that usage is back soon after the network.
+const unreachableRetry = time.Minute
 
 func backoff(base time.Duration, failures int) time.Duration {
 	d := base
