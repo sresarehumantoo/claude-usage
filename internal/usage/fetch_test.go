@@ -873,9 +873,48 @@ func TestFreshAllowsClockSkew(t *testing.T) {
 		{now.Add(time.Hour), false},
 		{now.Add(-10 * time.Minute), false},
 	} {
-		if got := fresh(c.at, 5*time.Minute); got != c.want {
+		if got := fresh([]byte(okBody), c.at, 5*time.Minute); got != c.want {
 			t.Errorf("fresh(now%+v) = %v, want %v", c.at.Sub(now).Round(time.Millisecond), got, c.want)
 		}
+	}
+}
+
+func TestGetRefetchesOnceAfterLimitReset(t *testing.T) {
+	at := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(time.RFC3339) }
+	limits := func(session, weekly string) string {
+		return fmt.Sprintf(`{"limits":[{"kind":"session","percent":95,"resets_at":%q},{"kind":"weekly_all","percent":5,"resets_at":%q}]}`, session, weekly)
+	}
+	for _, c := range []struct {
+		name   string
+		cached string
+		want   int32
+	}{
+		{"no limit has reset", limits(at(time.Hour), at(48*time.Hour)), 0},
+		{"session has reset since", limits(at(-time.Minute), at(48*time.Hour)), 1},
+		{"weekly has reset since", limits(at(time.Hour), at(-time.Minute)), 1},
+		{"already reset when fetched", limits(at(-time.Hour), at(48*time.Hour)), 0},
+		{"older response format", fmt.Sprintf(`{"five_hour":{"utilization":95,"resets_at":%q}}`, at(-time.Minute)), 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// The API still sends the old window.
+			f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(c.cached)) })
+			rooted(t, f).writeCache([]byte(c.cached))
+			fetched := time.Now().Add(-2 * time.Minute)
+			if err := os.Chtimes(f.CacheFile, fetched, fetched); err != nil {
+				t.Fatal(err)
+			}
+			if snap, err := f.Cached(5 * time.Minute); err != nil || snap.Stale != (c.want > 0) {
+				t.Errorf("Cached: stale=%v, %v; want stale=%v", snap.Stale, err, c.want > 0)
+			}
+			for range 3 {
+				if snap, err := f.Get(context.Background(), 5*time.Minute); err != nil || snap.Stale {
+					t.Fatalf("stale=%v, %v", snap.Stale, err)
+				}
+			}
+			if n := calls.Load(); n != c.want {
+				t.Errorf("server called %d times, want %d", n, c.want)
+			}
+		})
 	}
 }
 
