@@ -230,6 +230,44 @@ func TestGetBackoffGrowsWithConsecutiveFailures(t *testing.T) {
 	}
 }
 
+func TestGetRetriesSoonWithoutResponse(t *testing.T) {
+	for _, c := range []struct {
+		maxAge, want time.Duration
+	}{
+		{5 * time.Minute, unreachableRetry},
+		{30 * time.Second, 30 * time.Second},
+	} {
+		var up atomic.Bool
+		f, calls := newTestFetcher(t, func(w http.ResponseWriter, r *http.Request) {
+			if !up.Load() {
+				panic(http.ErrAbortHandler)
+			}
+			w.Write([]byte(okBody))
+		})
+		rooted(t, f).writeFailure(failure{Until: time.Now().Add(-time.Second), Count: 2, Status: http.StatusTooManyRequests, Token: tokenID("tok")})
+		for i := 1; i <= 3; i++ {
+			for range 2 {
+				if _, err := f.Get(context.Background(), c.maxAge); err == nil {
+					t.Fatalf("max age %v: no error without a response", c.maxAge)
+				}
+			}
+			fl, ok := rooted(t, f).readFailure()
+			if wait := time.Until(fl.Until); !ok || fl.Count != 2 || wait > c.want || wait < c.want-5*time.Second {
+				t.Fatalf("max age %v, failure %d = %+v; want count 2 and a wait of %v", c.maxAge, i, fl, c.want)
+			}
+			if n := calls.Load(); n != int32(i) {
+				t.Fatalf("max age %v: server called %d times, want %d", c.maxAge, n, i)
+			}
+			fl.Until = time.Now().Add(-time.Second)
+			rooted(t, f).writeFailure(fl)
+		}
+		up.Store(true)
+		if snap, err := f.Get(context.Background(), c.maxAge); err != nil || string(snap.Body) != okBody {
+			t.Errorf("max age %v: got %q, %v once the server is back", c.maxAge, snap.Body, err)
+		}
+	}
+}
+
 func TestBackoff(t *testing.T) {
 	for _, c := range []struct {
 		base     time.Duration

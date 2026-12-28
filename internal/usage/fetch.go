@@ -76,7 +76,8 @@ func CacheFile(key string) string {
 // than maxStale. A failed request is not retried before the time the
 // server sent in Retry-After. With maxAge set, it is also not retried for
 // maxAge, doubling with each consecutive failure up to maxBackoff, so a status
-// line redrawing every few seconds cannot keep a rate limit tripped.
+// line redrawing every few seconds cannot keep a rate limit tripped. A request
+// that got no response only waits for unreachableRetry.
 func (f *Fetcher) Get(ctx context.Context, maxAge time.Duration) (Snapshot, error) {
 	g := *f
 	cacheErr := errNoCacheDir
@@ -234,7 +235,11 @@ func (f *Fetcher) refresh(ctx context.Context, maxAge time.Duration) ([]byte, er
 	if retryAfter > 0 {
 		next.RetryAfter = now.Add(retryAfter)
 	}
-	if maxAge > 0 {
+	switch {
+	case maxAge > 0 && status == 0 && f.Source == nil:
+		// Keeping the count lets the backoff of a rate limit go on afterwards.
+		next.Until = now.Add(min(maxAge, unreachableRetry))
+	case maxAge > 0:
 		next.Count++
 		next.Until = now.Add(max(backoff(maxAge, next.Count), retryAfter))
 	}
@@ -265,6 +270,10 @@ const maxStale = 24 * time.Hour
 // tokenRetry is how long runs with a max age wait after failing to load the
 // token. It is short, so that logging in shows up soon.
 const tokenRetry = time.Minute
+
+// unreachableRetry is how long runs with a max age wait after a request that
+// got no response. It is short, so that usage is back soon after the network.
+const unreachableRetry = time.Minute
 
 func backoff(base time.Duration, failures int) time.Duration {
 	d := base
