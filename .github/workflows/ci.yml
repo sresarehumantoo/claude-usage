@@ -49,26 +49,23 @@ jobs:
           go-version-file: ${{ matrix.go-file }}
       - run: go build ./...
       - run: go test -race ./...
+      # macOS runners are scarce, so the plugin test shares this one.
+      - name: Install tmux
+        if: matrix.os == 'macos-latest'
+        run: brew install tmux
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+      - name: Test the tmux plugin
+        if: matrix.os == 'macos-latest'
+        run: make test-plugin PLUGIN_BASH=/bin/bash
 
   tmux-plugin:
-    name: tmux-plugin (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      matrix:
-        include:
-          - os: ubuntu-latest
-            install: sudo apt-get update -q && sudo apt-get install -y -q tmux
-            bash: bash
-          - os: macos-latest
-            install: brew install tmux
-            bash: /bin/bash
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install tmux
-        run: ${{ matrix.install }}
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-      - run: make test-plugin PLUGIN_BASH=${{ matrix.bash }}
+        run: sudo apt-get update -q && sudo apt-get install -y -q tmux
+      - run: make test-plugin
 
   govulncheck:
     runs-on: ubuntu-latest
